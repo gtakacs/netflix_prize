@@ -16,6 +16,7 @@
 //   attn     the attention model
 //   dnn      the dnn (embedding MLP + MF branch)
 //   nade     CF-NADE
+//   gru      the GRU model (rating GRU + day-level NSVD1 GRU, src/gru.rs)
 //   nbstats  item-item sim matrices for the knn-<tag> and kimp-<tag> chain stages
 //   vfeat0   the old split's voting features that vfeat1 does not reproduce
 //   vfeat1   the voting features
@@ -32,7 +33,7 @@
 
 const SUBCOMMANDS: &[(&str, fn())] = &[
     ("tx", tx), ("rbm", rbm), ("misc", misc), ("chain", chain), ("attn", attn),
-    ("dnn", dnn), ("nade", nade), ("nbstats", nbstats), ("vfeat0", vfeat0), ("vfeat1", vfeat1), ("integ", integ),
+    ("dnn", dnn), ("nade", nade), ("gru", gru), ("nbstats", nbstats), ("vfeat0", vfeat0), ("vfeat1", vfeat1), ("integ", integ),
 ];
 
 fn main() {
@@ -873,6 +874,24 @@ fn nade() {
     fit2!(CfNadeModel, cfg, &args.target, &args.name, args.split(),
           save_train: ev("SAVETR", 0) != 0, save_probe_each_epoch: ev("EPSAVE", 0) != 0,
           skip_fulltrain: !args.final_run);
+}
+
+// ----------------------------------------------------------------------------
+// gru
+// ----------------------------------------------------------------------------
+// The GRU model (src/gru.rs): a rating-level GRU state and a day-level NSVD1 GRU state
+// correct the user factor and bias. Every knob is read by gru::config (NFEAT, NHID,
+// NEMB_D, BATCH, SEED, AVG_START, EPOCHS, MERGE, PAR_PHASES, ...; see src/gru.rs);
+// NHID_D=0 drops the day GRU. Deterministic for any RAYON_NUM_THREADS.
+//
+//   NFEAT=32 NHID=32 NEMB_D=16 EPOCHS=40 AVG_START=10 cargo run --release --bin fit -- gru s3-gru32 -p pipeline-3.toml
+
+fn gru() {
+    use netflix_prize::{gru, lab::{LabArgs, ev}};
+    let args = LabArgs::parse();
+    let cfg = gru::config(&args, ev("NHID_D", 1usize) != 0);
+    let split = args.split();
+    gru::run(cfg, &args, split, "fit gru");
 }
 
 // ----------------------------------------------------------------------------

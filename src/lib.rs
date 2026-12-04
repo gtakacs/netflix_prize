@@ -191,6 +191,7 @@ pub mod bknbrx;
 pub mod blend;
 pub mod cfnade;
 pub mod dnn;
+pub mod gru;
 pub mod integ;
 pub mod knn;
 pub mod knn3;

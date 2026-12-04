@@ -12,6 +12,7 @@ indicatif = {version="0.18.3", features=["rayon"]}
 lapack = {version="0.20", optional=true}
 libm = {version="0.2", optional=true}
 lightgbm3 = {version="1.0", optional=true, features=["openmp"]}
+matrixmultiply = "0.3"
 md5 = "0.7"
 minreq = {version="2", default-features=false, features=["https-rustls"]}
 nalgebra = "0.34.1"

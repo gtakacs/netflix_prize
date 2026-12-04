@@ -291,6 +291,16 @@ jobtype = "s3model_base"
 runner = "dnn"
 env = "D=32 EPOCHS=7 EPSAVE=1 NMF=0"
 
+# GRU (2026-12-04, user; src/gru.rs, fit gru): rating GRU + day-level NSVD1 GRU, Pila's H=100 / F=100 /
+# NEMB_D=50 size. Deterministic SYNC training (4 workers, merge = sum / sqrt(k): the plain sum diverged
+# at this size), parameter averaging from epoch 10, a fixed 40 epochs: no epoch is picked by probe or
+# quiz. probe_3 0.88648. Lab history: src/bin/lab-gru.rs (job s3-grud-h100-sqrt-avg10-e40, whose
+# outputs these are; fit gru reproduces lab-gru bit for bit). ~23 h with both phases in parallel.
+[jobs."s3-gru100"]
+jobtype = "s3model"
+runner = "gru"
+env = "NFEAT=100 NHID=100 NEMB_D=50 BATCH=8 SEED=65 AVG_START=10 EPOCHS=40 MERGE=sqrt PAR_PHASES=1"
+
 [jobs."s3-mf60"]
 jobtype = "s3model_base"
 runner = "misc"

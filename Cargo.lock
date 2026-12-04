@@ -833,6 +833,7 @@ dependencies = [
  "lapack",
  "libm",
  "lightgbm3",
+ "matrixmultiply",
  "md5",
  "minreq",
  "nalgebra",
