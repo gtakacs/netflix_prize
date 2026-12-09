@@ -160,11 +160,13 @@ nn_part1 = [
     "s3-nade12s__knn3",
 ]
 
-# --- GRU (2026-12-04, user; pipeline-3.toml s3-gru100, fit gru) ---
+# --- GRU (2026-12-04, user; pipeline-3.toml s3-gru100 / s3-gru200, fit gru) ---
 # Not an input of the existing blends (gbm/mlp/fwls): they were built before it and are kept as they are
-# for now. On quiz: s3 0.857762 -> 0.857252, cross1 0.855674 -> 0.855405.
+# for now. On quiz: s3 0.857762 -> 0.857252 (s3-gru100) -> 0.857040 (s3-gru200, 2026-12-09),
+# cross1 0.855674 -> 0.855405 -> 0.855280.
 nn_part2 = [
     "s3-gru100",
+    "s3-gru200",
 ]
 
 other = [

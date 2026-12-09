@@ -301,6 +301,15 @@ jobtype = "s3model"
 runner = "gru"
 env = "NFEAT=100 NHID=100 NEMB_D=50 BATCH=8 SEED=65 AVG_START=10 EPOCHS=40 MERGE=sqrt PAR_PHASES=1"
 
+# GRU H=200 (2026-12-09, user): the same model at H=F=200, NEMB_D=100. The default learning rates diverged
+# in epoch 1 at this size, so every LR_* is halved; a fixed 60 epochs, averaging from epoch 10, no epoch
+# picked. probe_3 0.88734 (worse than H=100), but quiz 0.885759 alone and a clear gain next to s3-gru100.
+# Lab history: preds_lab/s3-gru200-lrh-e60 (fit gru, whose outputs these are). ~102 h, both phases in parallel.
+[jobs."s3-gru200"]
+jobtype = "s3model"
+runner = "gru"
+env = "NFEAT=200 NHID=200 NEMB_D=100 BATCH=8 SEED=65 AVG_START=10 EPOCHS=60 MERGE=sqrt PAR_PHASES=1 LR_U=0.0015 LR_I=0.0036 LR_UB=0.003 LR_IB=0.0036 LR_E=0.001 LR_Y=0.001 LR_W=0.00025"
+
 [jobs."s3-mf60"]
 jobtype = "s3model_base"
 runner = "misc"

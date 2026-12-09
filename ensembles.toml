@@ -53,15 +53,15 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 "2/fwlsblend" = { quiz = 0.858001 }
 "3/tx" = { quiz = 0.864459 }
 "3/rbm" = { quiz = 0.869937 }
-"3/nn" = { quiz = 0.871563 }
+"3/nn" = { quiz = 0.870101 }
 "3/other" = { quiz = 0.873464 }
 "3/gbmblend" = { quiz = 0.860124 }
 "3/mlpblend" = { quiz = 0.858371 }
 "3/fwlsblend" = { quiz = 0.858083 }
 "1/*" = { quiz = 0.857173 }
 "2/*" = { quiz = 0.857715 }
-"3/*" = { quiz = 0.857055 }
-ensemble = { quiz = 0.855405 }
+"3/*" = { quiz = 0.856848 }
+ensemble = { quiz = 0.855280 }
 
 # Single split, fitted on the probe labels: the cheap bench a new column is
 # measured on. It needs only the probe_2 predictions, so an experiment can be
@@ -102,12 +102,12 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 [ensemble.expected]
 tx = { probe = 0.867076, quiz = 0.864655 }
 rbm = { probe = 0.872366, quiz = 0.870101 }
-nn = { probe = 0.873290, quiz = 0.871790 }
+nn = { probe = 0.871735, quiz = 0.870303 }
 other = { probe = 0.875873, quiz = 0.873686 }
 gbmblend = { probe = 0.862112, quiz = 0.860185 }
 mlpblend = { probe = 0.860378, quiz = 0.858413 }
 fwlsblend = { probe = 0.860220, quiz = 0.858103 }
-ensemble = { probe = 0.858875, quiz = 0.857252 }
+ensemble = { probe = 0.858565, quiz = 0.857040 }
 
 # Split_1 only, fitted on the probe labels: the single-split bench of split_1 (the old split's
 # train / probe, rebuilt as pipeline-1.toml jobs): the base columns (154 since 2026-11-19), their 20 blends and the
@@ -168,9 +168,9 @@ groups = ["tx", "rbm", "nn", "other"]
 [ensemble.expected]
 tx = { probe = 0.867076, quiz = 0.864655 }
 rbm = { probe = 0.872366, quiz = 0.870101 }
-nn = { probe = 0.873290, quiz = 0.871790 }
+nn = { probe = 0.871735, quiz = 0.870303 }
 other = { probe = 0.875873, quiz = 0.873686 }
-ensemble = { probe = 0.862328, quiz = 0.860603 }
+ensemble = { probe = 0.861793, quiz = 0.860184 }
 
 # What a delta is worth, measured by dropping columns from the blend. Printed
 # next to a measured gain, because the numbers are smaller than they look.
