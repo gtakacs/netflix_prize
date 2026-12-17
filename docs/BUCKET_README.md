@@ -25,9 +25,7 @@ order of the dataset it is named after, plus the training logs and configs.
 | `preds_3/{lat,vf,vfx}/` | 460 | 4.21 GB | split_3 blend inputs |
 | `preds_4/` | 618 | 3.43 GB | split_4: `probe_4` and `qual` predictions, with logs |
 | `preds_4/{lat,vf,vfx}/` | 460 | 3.63 GB | split_4 blend inputs |
-| `preds_2/` | 649 | 3.42 GB | split_2 (retired, see below): `probe_2` and `qual` predictions, with `.out` logs and `.cfg` configs |
-| `preds_2/{lat,vf,vfx}/` | 460 | 3.63 GB | split_2 blend inputs |
-| total | 5685 | 40.73 GB | |
+| total | 4576 | 33.68 GB | |
 
 The store holds exactly what the pipeline manifests reference, plus the logs and
 configs beside them. Columns that no current job consumes are not kept here,
@@ -52,8 +50,8 @@ split_1, split_4 and split_3 on the quiz half of qual (quiz RMSE 0.855282).
 
 split_4 replaced split_2 (`preds_2`, `pipeline-2.toml`) in `cross1` on 2026-12-17.
 The two hold the same ratings, but split_2's train was not sorted by date within a
-user, and a few of its columns had no reproducible job. `preds_2/` is still here,
-but it will be removed.
+user, and a few of its columns had no reproducible job. `preds_2/` was removed
+from the bucket the same day.
 
 Older paths are gone. `preds_old/`, the project's original split, was retired on
 2026-11-20, when split_1 replaced it with the same train / probe sets.
@@ -63,7 +61,7 @@ files became `probe_2` / `train_2`.
 ## What is not here
 
 - **Predictions on the training sets** (`*.fulltrain.npy`, `*.train.npy`,
-  `*.train_2.npy`, `*.train_3.npy`, `*.train_4.npy`). They are only needed to retrain residual
+  `*.train_3.npy`, `*.train_4.npy`). They are only needed to retrain residual
   models, not to blend.
 - **The ratings themselves.** The single-split blends and the probe side of
   your own measurements read `data/<set>/ratings.npy` and `is_test.npy`, which
@@ -88,8 +86,8 @@ cargo build --release --bin preds
 
 ./target/release/preds pull 'preds_4/s4-aex-*'   # 47 MB smoke test first
 ./target/release/preds pull --ensemble cross1    # 6.3 GB, what the reference check reads
-./target/release/preds pull 'preds_*/*.qual.npy' # 27 GB, every qual column
-./target/release/preds pull -j 16                # everything, 41 GB
+./target/release/preds pull 'preds_*/*.qual.npy' # 22 GB, every qual column
+./target/release/preds pull -j 16                # everything, 34 GB
 ./target/release/preds pull --dry-run            # verify what you have
 ```
 
