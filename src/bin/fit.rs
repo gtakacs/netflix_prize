@@ -34,6 +34,7 @@
 const SUBCOMMANDS: &[(&str, fn())] = &[
     ("tx", tx), ("rbm", rbm), ("misc", misc), ("chain", chain), ("attn", attn),
     ("dnn", dnn), ("nade", nade), ("gru", gru), ("nbstats", nbstats), ("vfeat0", vfeat0), ("vfeat1", vfeat1), ("integ", integ),
+    ("paropt", paropt),
 ];
 
 fn main() {
@@ -65,6 +66,9 @@ fn main() {
 // old-split columns). SEQ=1 adds the sequential NSVD1 term (SeqConfig in src/tx.rs:
 // SEQ_A, SEQ_BETA, LR_YS, REG_YS, SEQ_YR, SEQ_SEPQ, LR_X, REG_X, SIGMA_X, SEQ_TIE_SEED,
 // SEQ_ORDER, SEQ_START); with every other term off it is the sequential MF.
+// LAMBDA1 / LAMBDA2 (25 / 10), SUBSCORES=1 (save the per-term subscores) and TRANSPOSE=1 (an
+// item-based TxModel; TR_LEGACY=1 keeps its train preds in the transposed order) serve
+// split_2's recipes.
 //
 //   F=50 EPOCHS=20 cargo run --release --bin fit -- tx s3-tx50 -p pipeline-3.toml
 
@@ -111,7 +115,7 @@ fn tx() {
         reg_w_day: ev("REG_WD", 0.0), reg_c_day: ev("REG_WD", 0.0),
         w_bias: ev("WB", wf), w_factor: wf, w_nbr: ev("WN", wf),
         sum_err_bug: ev("SUM_ERR_BUG", 0) != 0,
-        lambda1: 25.0, lambda2: 10.0,
+        lambda1: ev("LAMBDA1", 25.0), lambda2: ev("LAMBDA2", 10.0),
         ordinal_head: ord.then_some(OrdinalHeadConfig {
             th_init: [0.5, 1.25, 3.75, 5.5], th_gap: 0.001, lr_t: 0.0, reg_t: 0.0,
         }),
@@ -150,7 +154,9 @@ fn tx() {
 
     fit2!(TxModel, cfg, &args.target, &args.name, args.split(),
           save_train: true, save_probe_each_epoch: ev("EPSAVE", 0) != 0,
-          skip_fulltrain: !args.final_run);
+          save_subscores: ev("SUBSCORES", 0) != 0,
+          skip_fulltrain: !args.final_run, transpose: ev("TRANSPOSE", 0) != 0,
+          train_in_rating_order: ev("TR_LEGACY", 0) == 0);
 }
 
 // ----------------------------------------------------------------------------
@@ -160,7 +166,8 @@ fn tx() {
 // environment. Defaults are the rbmx2-500 recipe at H hidden units.
 // HT selects the hidden type: b(ernoulli), p (bipolar), r (NReLU), e (TruncExp
 // on [EA, EB]).
-// TRANSPOSE=1 swaps users and items (an item-based RBM).
+// TRANSPOSE=1 swaps users and items (an item-based RBM). INIT_SIGMA, NFREQ (frequency bins of
+// the item-bias term) and SUBSCORES=1 (save the per-term subscores) serve split_2's recipes.
 // QUAL_ONLY=1 runs only the fulltrain -> qual phase (probe files are left alone).
 // UFEAT=1 saves the expected hidden units per user (`.ufeat.<ds>.npy`, blend features).
 //
@@ -191,7 +198,7 @@ fn rbm() {
         n_epochs: if args.sampled() { 1 } else { ev("EPOCHS", 30) },
         seed: ev("SEED", 128),
         shuffle_users: true,
-        init_sigma: 0.01,
+        init_sigma: ev("INIT_SIGMA", 0.01),
         batch_size: ev("BATCH", 500),
         lr: ev("LR", 0.02),
         momentum: ev("MOM", 0.9),
@@ -209,7 +216,7 @@ fn rbm() {
         save_w: true,
         save_ufeat: ev("UFEAT", 0) != 0,
         n_factors: (nf > 0).then_some(nf),
-        n_freq_bins: 8,
+        n_freq_bins: ev("NFREQ", 8),
         lr_bif: ev("LR_BIF", 0.0),
         wd_bif: 0.01,
     };
@@ -228,6 +235,7 @@ fn rbm() {
 
     fit2!(RxModel, cfg, &args.target, &args.name, args.split(),
           save_train: true, save_probe_each_epoch: ev("EPSAVE", 0) != 0,
+          save_subscores: ev("SUBSCORES", 0) != 0,
           skip_fulltrain: !args.final_run, transpose: ev("TRANSPOSE", 0) != 0,
           train_in_rating_order: true);
 }
@@ -243,7 +251,7 @@ fn rbm() {
 //   s3-als*  als8                                   F, EPOCHS, REG_U, REG_I, SHRINK
 //   s3-aex*  autoencoder                            F, EPOCHS, LR, REG, DROP,
 //                                                   TRANSPOSE=1 (item-based)
-//   s3-bk3*  BellKor time-aware SVD++ (bk3-20's)    F, EPOCHS, LR_SCALE
+//   s3-bk3*  BellKor time-aware SVD++ (bk3-20's)    F, EPOCHS, LR_SCALE, LR_DECAY
 //   s3-bk4*  Pragmatic Theory BK4 (bk4.rs)          F, EPOCHS, NBR, SIGF, TIME, ENV,
 //                                                   LR_SCALE, DECAY, ... (bk4::config_from_env)
 //   s3-bk1*  Pragmatic Theory integrated (bk1-10's) F, EPOCHS, NBR, LR_SCALE, LR_NBR,
@@ -252,8 +260,9 @@ fn rbm() {
 //               (bknbrx-50's)                       LR_BETA, REG_W, REG_ALPHA, THREADS,
 //                                                   PARMODE=seq|hogwild (hogwild)
 //   s1-rbmx*    legacy RBM + mini MF (rbmx2.rs;     H, EPOCHS, SEED, BATCH, LR, MOM, WD,
-//               the old split's rbmx-16)            LR_BU, LR_BUT, CD_EVERY, CD_MAX, COND,
-//                                                   MF_DIM, LR_MF_U, LR_MF_I, WD_MF
+//               the old split's rbmx-16; split_2's  LR_BU, LR_BUT, CD_EVERY, CD_MAX, COND,
+//               rbmx2-10/40/60/150/200 as s4-)      MF_DIM, LR_MF_U, LR_MF_I, WD_MF, NFREQ,
+//                                                   LR_BIF, LR_BIF_BUG
 //   s3-mfrbm*   joint MF + RBM (mfrbmx-50's)        F, H, EPOCHS, W_MF, W_RBM,
 //                                                   LR_W, REG_U, REG_I, LR_U, LR_I,
 //                                                   LR_UB, LR_IB
@@ -283,11 +292,12 @@ fn misc() {
     let fin = !args.final_run;
     let ep = |d: usize| if args.sampled() { 1 } else { ev("EPOCHS", d) };
     let epsave = ev("EPSAVE", 0) != 0;
-    // The family is the name after its split prefix (`s3-`, or `s1-` for split_1); for a
+    // The family is the name after its split prefix (`s3-`, `s1-` for split_1, `s4-` for split_4); for a
     // multi-stage name `<base>__<stage>` (a model fit on a residual given by --target) it is
     // the last stage.
     let last = n.rsplit_once("__").map_or(n.as_str(), |(_, stage)| stage);
-    let fam = last.strip_prefix("s3-").or_else(|| last.strip_prefix("s1-")).unwrap_or(last);
+    let fam = last.strip_prefix("s3-").or_else(|| last.strip_prefix("s1-"))
+        .or_else(|| last.strip_prefix("s4-")).unwrap_or(last);
 
     if fam.starts_with("mf") && !fam.starts_with("mfrbm") {
         let cfg = MfConfig {
@@ -377,7 +387,7 @@ fn misc() {
             alpha_rho: 100.0, lambda1: 25.0, lambda2: 10.0,
             lr_bias: 0.00790541 * s, lr_fact: 0.00525646 * s, lr_qt: 0.00525646 * s,
             lr_qf: 0.0, lr_nbr: 0.000199005 * s, lr_h: 0.0406664 * s,
-            lr_decay: 0.11587,
+            lr_decay: ev("LR_DECAY", 0.11587),
             reg_bias: 0.00138669, reg_fact: ev("REG_FACT", 0.0092125),
             reg_qt: 0.0092125, reg_qf: 0.0, reg_nbr: 0.030711, reg_h: 0.000373603,
         };
@@ -580,7 +590,10 @@ fn chain() {
         };
         fit2!(Knn3Model, cfg, &target, n, split, skip_fulltrain: fin);
     } else if stage.starts_with("knnf") {
-        let factors: &'static str = format!("{}/{base}.ifeat", split.preds_dir).leak();
+        // KF_FACT: the factor stem in the preds dir when it is not the base's own `.ifeat`
+        // (split_2's tsvdx5-150__nlpp__knnf reads tsvdx5-120's).
+        let fact: String = ev("KF_FACT", format!("{base}.ifeat"));
+        let factors: &'static str = format!("{}/{fact}", split.preds_dir).leak();
         let cfg = KnnfConfig {
             factors,
             k: ev("KF_K", 25),
@@ -619,6 +632,15 @@ fn chain() {
             shrinkage_i: ev("NL_SHI", 25.0),
             regs_path: None,
         };
+        // NL_REGS=1: the regs found by `fit paropt <base>__nlpp_paropt`
+        // (<preds>/<base>__nlpp_regs.npy); reg_a / reg_b then only hold placeholders.
+        let cfg = if ev("NL_REGS", 0) != 0 {
+            NlppConfig {
+                reg_a: [(0.0, 0.0); 4], reg_b: [(0.0, 0.0); 4],
+                regs_path: Some(format!("{}/{base}__nlpp_regs.npy", split.preds_dir).leak()),
+                ..cfg
+            }
+        } else { cfg };
         fit2!(NlppModel, cfg, "rtg", n, split, save_train: true, skip_fulltrain: fin);
     } else if let Some(spec) = stage.strip_prefix("asym-") {
         let d: String = spec.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -1082,11 +1104,80 @@ fn rbmx_legacy(args: &netflix_prize::lab::LabArgs, split: netflix_prize::Split) 
         lr_mf_u: ev("LR_MF_U", 0.001),
         lr_mf_i: ev("LR_MF_I", 0.0005),
         wd_mf: ev("WD_MF", 0.01),
-        n_freq_bins: 0,
-        lr_bif: 0.0,
+        n_freq_bins: ev("NFREQ", 0),
+        lr_bif: ev("LR_BIF", 0.0),
         wd_bif: 0.01,
-        lr_bif_bug: false,
+        lr_bif_bug: ev("LR_BIF_BUG", 0) != 0,
     };
     fit2!(Rbmx2Model, cfg, t, n, split, save_train: true,
           save_probe_each_epoch: epsave, skip_fulltrain: fin);
+}
+
+// ============================================================================
+// split_4: split_2's models
+// ============================================================================
+// What split_2's columns (pipeline-4.toml, `s4-` names; split_2's binaries src/bin/*-2.rs run on
+// SPLIT_2 only) need beyond the shared runners.
+
+// ----------------------------------------------------------------------------
+// paropt
+// ----------------------------------------------------------------------------
+// The Nelder-Mead search of the NLPP regularisation for `<base>__nlpp` (tsvdx5-2.rs's run_paropt):
+// NAME is `<base>__nlpp_paropt`, the start simplex comes from NL_RA / NL_RB (8 comma-separated
+// values each, the 4 pairs in order), the result goes to <preds>/<base>__nlpp_regs.npy, which the
+// chain's nlpp stage reads with NL_REGS=1.
+//
+//   NL_RA=... NL_RB=... cargo run --release --bin fit -- paropt s4-tsvdx5-150__nlpp_paropt -p pipeline-4.toml
+
+fn paropt() {
+    use netflix_prize::{Dataset, LOG_FILE, lab::{LabArgs, ev}, nlpp::{NlppConfig, NlppModel}, teeln};
+    use ndarray::Array1;
+    use std::{fs::File, io::{BufWriter, Write}};
+
+    let args = LabArgs::parse();
+    let split = args.split();
+    let base_model: &'static str = args.name.strip_suffix("__nlpp_paropt")
+        .expect("name must be <base>__nlpp_paropt").to_string().leak();
+    let regs = |key: &str| -> [(f32, f32); 4] {
+        let v: String = ev(key, String::new());
+        let x: Vec<f32> = v.split(',').map(|t| t.trim().parse().expect(key)).collect();
+        assert_eq!(x.len(), 8, "{key} needs 8 values");
+        [(x[0], x[1]), (x[2], x[3]), (x[4], x[5]), (x[6], x[7])]
+    };
+    let init_cfg = NlppConfig {
+        base_model,
+        preds_dir: split.preds_dir,
+        n_als_iters: 2,
+        reg_a: regs("NL_RA"),
+        reg_b: regs("NL_RB"),
+        shrinkage_u: 10.0,
+        shrinkage_i: 25.0,
+        regs_path: None,
+    };
+
+    // paropt bypasses fit2_inner, so it manages the log file itself.
+    std::fs::create_dir_all(split.preds_dir).unwrap();
+    let log_path = format!("{}/{}__nlpp_paropt.out", split.preds_dir, base_model);
+    *LOG_FILE.lock().unwrap() = Some(BufWriter::new(File::create(&log_path).unwrap()));
+    teeln!("[{}__nlpp_paropt]", base_model);
+    teeln!("{:?}", init_cfg);
+
+    let tr = Dataset::load(split.tr, "rtg", split.preds_dir);
+    let pr = Dataset::load(split.pr, "rtg", split.preds_dir);
+    let mut model = NlppModel::new_with_dataset(&tr, &pr, init_cfg);
+    let (best_reg_a, best_reg_b) = model.fit_with_nm(&tr, &pr, 150, 0.5);
+
+    let mut out = vec![0.0_f32; 16];
+    for k in 0..4 {
+        out[2 * k] = best_reg_a[k].0;
+        out[2 * k + 1] = best_reg_a[k].1;
+        out[8 + 2 * k] = best_reg_b[k].0;
+        out[8 + 2 * k + 1] = best_reg_b[k].1;
+    }
+    let regs_path = format!("{}/{}__nlpp_regs.npy", split.preds_dir, base_model);
+    ndarray_npy::write_npy(&regs_path, &Array1::from(out)).unwrap();
+    teeln!("Saved regs to {}", regs_path);
+    if let Some(mut lf) = LOG_FILE.lock().unwrap().take() {
+        let _ = lf.flush();
+    }
 }

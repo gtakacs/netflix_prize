@@ -38,6 +38,7 @@ const PIPELINE_2: &str = "pipeline-2.toml";
 const MODELS_2: &str = "models-2.toml";
 const PIPELINE_3: &str = "pipeline-3.toml";
 const MODELS_3: &str = "models-3.toml";
+const PIPELINE_4: &str = "pipeline-4.toml";
 const ENSEMBLES_TOML: &str = "ensembles.toml";
 const QUAL_RATINGS_CSV_GZ: &str = "data/qual_ratings/qual_ratings.csv.gz";
 const N_QUAL: usize = 2_817_131;
@@ -201,7 +202,7 @@ fn print_help() {
     println!("    --raw-probes             opt out of both: keep '>' columns and probe them raw");
     println!();
     println!("  Cross-split quiz blending (combine qual.npy predictors from several splits):");
-    println!("    --from SPLIT             open a source scope for SPLIT (1|2|3); the models");
+    println!("    --from SPLIT             open a source scope for SPLIT (1|2|3|4); the models");
     println!("                             flags -t/-g/-m/-x after it apply to that source.");
     println!("                             -t defaults to models-<split>.toml. Repeat --from to");
     println!("                             mix splits. Implies --quiz-blend; the Gram is built");
@@ -297,7 +298,8 @@ fn parse_args() -> Args {
                     "1" => PIPELINE_1,
                     "2" => PIPELINE_2,
                     "3" => PIPELINE_3,
-                    _ => { eprintln!("error: --from expects '1', '2' or '3' (got '{}')", s); std::process::exit(2); }
+                    "4" => PIPELINE_4,
+                    _ => { eprintln!("error: --from expects '1', '2', '3' or '4' (got '{}')", s); std::process::exit(2); }
                 };
                 if legacy_touched {
                     eprintln!("error: cannot mix top-level model/split flags with --from");

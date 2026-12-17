@@ -1,0 +1,1223 @@
+# Pipeline definition for SPLIT_4
+# Data: data/{train_4,probe_4,fulltrain,qual}/
+# Outputs: preds_4/
+#
+# split_2's ratings (the same probe ratings moved into train, `split 4` in src/bin/split.rs) with train
+# sorted by (user, date, item) instead of (user, item), so a model visits a user's train ratings in time
+# order on both of its phases (fulltrain is time-sorted too). probe_4 == probe_2.
+#
+# Started 2026-12-09 (user) with the two rbmx2-500 knn chains of the s2 ensemble that pipeline-2 has no
+# job for (preds_lab/s4pilot/nojob_report.md). Their settings come from the stored preds_2/*.cfg
+# (ItemItemConfig = today's KnnConfig). Jobs run through the `fit` dispatcher, which takes the split
+# from this manifest.
+#
+# Not yet a job here: the rbmx2-500 base (src/bin/rbmx2-2.rs runs on SPLIT_2 only). Its train_4 side
+# comes from the split_4 sandbox run (preds_lab/s4pilot/root, data/train_2 -> data/train_4), copied as
+# preds_4/s4-rbmx2-500.{train_4,probe_4}.npy; the fulltrain side (needed by --final) is still missing.
+
+[split]
+name         = "4"
+tr           = "train_4"
+pr           = "probe_4"
+fulltrain_tr = "fulltrain"
+fulltrain_pr = "qual"
+preds        = "preds_4"
+sim          = "sim"
+
+# --- Defaults per job type (as pipeline-3.toml's s3model / s3sim) ---
+
+[defaults.s3model]
+inputs_from = ["ingest", "split_4"]
+inputs  = ["src/bin/fit.rs"]
+outputs = [
+    "{preds}/{name}.{pr}.npy",
+    "{preds}/{name}.{fulltrain_pr}.npy",
+    "{preds}/{name}.out",
+]
+cmd = "cargo build --release --bin fit && RAYON_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 {env} ./target/release/fit {runner} {name} -p pipeline-4.toml --final --preds {preds} {extra}"
+
+# s3model whose train preds feed a chain (extras = ["@train_preds"]).
+[defaults.s3model_base]
+inputs_from = ["ingest", "split_4"]
+inputs  = ["src/bin/fit.rs"]
+outputs = [
+    "{preds}/{name}.{pr}.npy",
+    "{preds}/{name}.{fulltrain_pr}.npy",
+    "{preds}/{name}.{tr}.npy",
+    "{preds}/{name}.{fulltrain_tr}.npy",
+    "{preds}/{name}.out",
+]
+cmd = "cargo build --release --bin fit && RAYON_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 {env} ./target/release/fit {runner} {name} -p pipeline-4.toml --final --preds {preds} {extra}"
+
+# s3model_base whose item factors feed a knnf chain (extras = ["@ifeat"]).
+[defaults.s3model_ifeat]
+inputs_from = ["ingest", "split_4"]
+inputs  = ["src/bin/fit.rs"]
+outputs = [
+    "{preds}/{name}.{pr}.npy",
+    "{preds}/{name}.{fulltrain_pr}.npy",
+    "{preds}/{name}.{tr}.npy",
+    "{preds}/{name}.{fulltrain_tr}.npy",
+    "{preds}/{name}.ifeat.{tr}.npy",
+    "{preds}/{name}.ifeat.{fulltrain_tr}.npy",
+    "{preds}/{name}.out",
+]
+cmd = "cargo build --release --bin fit && RAYON_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 {env} ./target/release/fit {runner} {name} -p pipeline-4.toml --final --preds {preds} {extra}"
+
+# Nelder-Mead search of the NLPP regularisation of <base> (fit paropt, split_4 section of fit.rs):
+# name <base>__nlpp_paropt, start simplex from NL_RA / NL_RB in env, writes <base>__nlpp_regs.npy.
+[defaults.s4paropt]
+inputs_from = ["ingest", "split_4"]
+inputs  = ["src/bin/fit.rs"]
+cmd = "cargo build --release --bin fit && RAYON_NUM_THREADS=4 {env} ./target/release/fit paropt {name} -p pipeline-4.toml --preds {preds}"
+
+# Voting features (fit vfeat1: Selection::All, as src/bin/vfeat1-2.rs; the jobtype must be `vfeat` for
+# src/pipeline.rs to treat the job as their producer); `{feature}` expands once per
+# resolved voting spec of `voting_models` / `voting`, outputs land in `{preds}/vf/`.
+[defaults.vfeat]
+inputs_from = ["ingest", "split_4"]
+inputs = ["src/bin/fit.rs"]
+voting_models = "voting-2.toml"
+outputs = [
+    "{preds}/{feature}.{pr}.npy",
+    "{preds}/{feature}.{fulltrain_pr}.npy",
+    "{preds}/{name}.out",
+]
+cmd = "cargo build --release --bin fit && ./target/release/fit vfeat1 {name} -p pipeline-4.toml --preds {preds}"
+
+# The mean of several columns (src/bin/predavg.rs), e.g. seed runs.
+[defaults.predavg]
+inputs  = ["src/bin/predavg.rs"]
+outputs = [
+    "{preds}/{name}.{pr}.npy",
+    "{preds}/{name}.{fulltrain_pr}.npy",
+]
+cmd = "cargo build --release --bin predavg && ./target/release/predavg {preds} {name} {extra}"
+
+# Item-item sim matrix for the knn-<tag> chain stage (fit nbstats): name <rtg>_<stat>, rtg = `rtg`,
+# `bin`, or a model whose residuals are used (then its train preds as `inputs`).
+[defaults.s3sim]
+inputs_from = ["ingest", "split_4"]
+inputs  = ["src/bin/fit.rs"]
+outputs = ["{split.sim}/{name}.{tr}.npy", "{split.sim}/{name}.{fulltrain_tr}.npy"]
+cmd = "cargo build --release --bin fit && RAYON_NUM_THREADS=8 ./target/release/fit nbstats {name} -p pipeline-4.toml --preds {preds}"
+
+# --- Data ---
+
+[jobs.download]
+inputs  = ["src/bin/download.rs"]
+outputs = ["data/raw/nf_prize_dataset.tar.gz"]
+cmd = "./target/release/download"
+
+[jobs.ingest]
+inputs_from = ["download"]
+inputs  = ["data/qual_ratings/qual_ratings.csv.gz", "src/bin/ingest.rs"]
+outputs = ["data/train/", "data/probe/", "data/fulltrain/", "data/qual/", "data/raw/README", "data/raw/movie_titles.csv", "data/raw/probe.txt", "data/raw/qualifying.txt"]
+cmd = "./target/release/ingest"
+
+[jobs.split_4]
+inputs_from = ["ingest"]
+inputs  = ["src/bin/split.rs"]
+outputs = ["data/{tr}/", "data/{pr}/"]
+cmd = "cargo build --release --bin split && ./target/release/split 4"
+
+# --- Sim matrices ---
+
+[jobs.bin_wsupp]
+jobtype = "s3sim"
+
+[jobs.rtg_supp]
+jobtype = "s3sim"
+
+[jobs."s4-rbmx2-500_diff2"]
+jobtype = "s3sim"
+inputs = ["src/bin/fit.rs", "{preds}/s4-rbmx2-500.{tr}.npy", "{preds}/s4-rbmx2-500.{fulltrain_tr}.npy"]
+
+# --- rbmx2-500 chains (s2 columns; settings from preds_2/rbmx2-500__knn-{m,w}.cfg) ---
+
+# ItemItemConfig { stat0 rtg_supp, stat2 rbmx2-500_diff2, Mse, k 25, shrinkage 100, scaling 8.5, tau 0.05 }
+[jobs."s4-rbmx2-500__knn-m"]
+jobtype = "s3model"
+runner = "chain"
+env = "KN_SIM=mse KN_STAT0=rtg_supp KN_STAT2=s4-rbmx2-500_diff2 KN_K=25 KN_SHR=100 KN_SCALE=8.5 KN_TAU=0.05"
+inputs_from = ["rtg_supp", "s4-rbmx2-500_diff2"]
+extras = ["@train_preds"]
+inputs = ["src/bin/fit.rs", "{preds}/s4-rbmx2-500.{tr}.npy", "{preds}/s4-rbmx2-500.{fulltrain_tr}.npy"]
+
+# ItemItemConfig { stat0 bin_wsupp, Support, k 25, shrinkage 100, scaling 1.5, tau 0.05 } (ex knn-w2)
+[jobs."s4-rbmx2-500__knn-w"]
+jobtype = "s3model"
+runner = "chain"
+env = "KN_SIM=support KN_STAT0=bin_wsupp KN_K=25 KN_SHR=100 KN_SCALE=1.5 KN_TAU=0.05"
+inputs_from = ["bin_wsupp"]
+extras = ["@train_preds"]
+inputs = ["src/bin/fit.rs", "{preds}/s4-rbmx2-500.{tr}.npy", "{preds}/s4-rbmx2-500.{fulltrain_tr}.npy"]
+
+# --- The split_2 misc family (src/bin/{mf,als8,aex,bk,bknbrx,mfrbmx-50}-2.rs) through `fit misc` / `fit chain` ---
+# 2026-12-09 (user). Each env reproduces its split_2 binary's config; the probe side is checked byte for byte
+# against the split_4 sandbox run of the split_2 binary, and for the deterministic families the qual side is
+# preds_2's (fulltrain -> qual is the same in both splits).
+
+[jobs."s4-mf-60"]
+jobtype = "s3model_base"
+runner = "misc"
+env = "F=60 EPOCHS=12 RESET=10"
+
+[jobs."s4-mf-61"]
+jobtype = "s3model_base"
+runner = "misc"
+env = "F=61 EPOCHS=20 RESET=10"
+
+[jobs."s4-mf-60__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-mf-61__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-mf-61__asym-16"]
+jobtype = "s3model"
+runner = "chain"
+env = "EPSAVE=1"
+keep_epochs = [2, 7]
+extras = ["@train_preds"]
+
+[jobs."s4-als8-8"]
+jobtype = "s3model_base"
+runner = "misc"
+env = "F=8"
+
+[jobs."s4-als8-8__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-aex-16"]
+jobtype = "s3model"
+runner = "misc"
+env = "F=16 REG=0.001 DROP=0"
+
+[jobs."s4-aex-64"]
+jobtype = "s3model"
+runner = "misc"
+env = "F=64 REG=0.002 DROP=0.05"
+
+[jobs."s4-aex-128"]
+jobtype = "s3model"
+runner = "misc"
+env = "F=128 REG=0.002 DROP=0.1"
+
+[jobs."s4-bk1-10"]
+jobtype = "s3model"
+runner = "misc"
+env = "F=10 EPOCHS=12 EPSAVE=1"
+keep_epochs = [4]
+
+[jobs."s4-bk3-20"]
+jobtype = "s3model_base"
+runner = "misc"
+env = "F=20 EPOCHS=10"
+
+[jobs."s4-bk3-20__knns"]
+jobtype = "s3model"
+runner = "chain"
+env = "W=0.8 KS_K=50 KS_SHR=100 KS_SCALE=1.5 KS_TAU=0.05"
+extras = ["@train_preds"]
+
+# bk3-20's rates halved, lr_decay included
+[jobs."s4-bk3-30"]
+jobtype = "s3model"
+runner = "misc"
+env = "F=30 EPOCHS=4 LR_SCALE=0.5 LR_DECAY=0.057935"
+
+# Hogwild-parallel, not deterministic: run fully (--final), the qual side is its own.
+[jobs."s4-bknbrx-50"]
+jobtype = "s3model"
+runner = "misc"
+env = "NBR=50 EPOCHS=25 LR_ALPHA=1e-5 LR_BETA=1e-7 EPSAVE=1"
+keep_epochs = [5, 9, 17, 21]
+
+[jobs."s4-bknbrx-100"]
+jobtype = "s3model"
+runner = "misc"
+env = "NBR=100 EPOCHS=5 LR_ALPHA=0 LR_BETA=0 EPSAVE=1"
+keep_epochs = [1, 5]
+
+[jobs."s4-mfrbmx-50"]
+jobtype = "s3model"
+runner = "misc"
+
+# --- rbm: adopted from the split_4 sandbox (preds_lab/s4pilot/adopt.py; config checked with cfgcheck.sh) ---
+
+[jobs."s4-rbmx2-0"]
+jobtype = "s3model"
+runner = "rbm"
+env = "H=0 EPOCHS=4 SEED=128 INIT_SIGMA=0.01 BATCH=500 LR=0.005 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=3 CD_MAX=5 NFREQ=8 LR_BIF=0.0002 COND=1"
+
+[jobs."s4-rbmx2-100e"]
+jobtype = "s3model"
+runner = "rbm"
+env = "HT=e EA=0.0 EB=1.0 H=100 EPOCHS=15 SEED=200 INIT_SIGMA=0.01 BATCH=500 LR=0.008 MOM=0.9 WD=0.001 LR_BU=0.002 LR_BUT=0.001 CD_EVERY=3 CD_MAX=5 NFREQ=12 LR_BIF=0.0003 COND=1 EPSAVE=1"
+keep_epochs = [2, 7, 15]
+
+[jobs."s4-rbmx2-10"]
+jobtype = "s3model_base"
+runner = "misc"
+env = "H=10 EPOCHS=30 SEED=128 BATCH=500 LR=0.01 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=3 CD_MAX=5 MF_DIM=0 LR_MF_U=0.001 LR_MF_I=0.0005 WD_MF=0.01 NFREQ=8 LR_BIF=0.001 COND=1 LR_BIF_BUG=1"
+
+[jobs."s4-rbmx2-10__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-rbmx2-12"]
+jobtype = "s3model_base"
+runner = "rbm"
+env = "H=12 EPOCHS=8 SEED=128 INIT_SIGMA=0.01 BATCH=500 LR=0.01 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=3 CD_MAX=5 NFREQ=8 LR_BIF=0.0002 COND=1"
+
+[jobs."s4-rbmx2-12__asym-16"]
+jobtype = "s3model_ifeat"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-rbmx2-12__asym-16__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-rbmx2-12__asym-16__knnf"]
+jobtype = "s3model"
+runner = "chain"
+env = "KF_K=25 KF_SCALE=1.0 KF_TAU=0.025"
+extras = ["@train_preds", "@ifeat"]
+
+[jobs."s4-rbmx2-14e"]
+jobtype = "s3model"
+runner = "rbm"
+env = "HT=e EA=-1.0 EB=1.0 H=14 EPOCHS=4 SEED=128 INIT_SIGMA=0.01 BATCH=500 LR=0.005 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=3 CD_MAX=5 NFREQ=8 LR_BIF=0.0002 COND=1"
+
+[jobs."s4-rbmx2-150"]
+jobtype = "s3model_ifeat"
+runner = "misc"
+env = "H=150 EPOCHS=30 SEED=128 BATCH=500 LR=0.03 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=5 CD_MAX=5 MF_DIM=0 LR_MF_U=0.001 LR_MF_I=0.0005 WD_MF=0.01 NFREQ=8 LR_BIF=0.001 COND=1 LR_BIF_BUG=1"
+
+[jobs."s4-rbmx2-150__knnf"]
+jobtype = "s3model"
+runner = "chain"
+env = "KF_K=25 KF_SCALE=1.0 KF_TAU=0.025"
+extras = ["@train_preds", "@ifeat"]
+
+[jobs."s4-rbmx2-150__knns"]
+jobtype = "s3model"
+runner = "chain"
+env = "W=0.9 KS_K=50 KS_SHR=100.0 KS_SCALE=0.5 KS_TAU=0.025"
+extras = ["@train_preds"]
+
+# the stored preds_2/rbmx2-16-t is from older code; qual from a run of this job
+[jobs."s4-rbmx2-16-t"]
+jobtype = "s3model"
+runner = "rbm"
+env = "HT=e EA=-1.0 EB=1.0 H=16 EPOCHS=8 SEED=9002 INIT_SIGMA=0.008 BATCH=100 LR=0.004 MOM=0.9 WD=0.0012 LR_BU=0.0 LR_BUT=0.0 CD_EVERY=3 CD_MAX=5 NFREQ=0 LR_BIF=0.0 COND=1 TRANSPOSE=1"
+
+[jobs."s4-rbmx2-200"]
+jobtype = "s3model_base"
+runner = "misc"
+env = "H=200 EPOCHS=30 SEED=128 BATCH=500 LR=0.025 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=5 CD_MAX=5 MF_DIM=0 LR_MF_U=0.001 LR_MF_I=0.0005 WD_MF=0.01 NFREQ=8 LR_BIF=0.001 COND=1 LR_BIF_BUG=1"
+
+[jobs."s4-rbmx2-200__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-rbmx2-300s"]
+jobtype = "s3model_ifeat"
+runner = "rbm"
+env = "H=300 EPOCHS=60 SEED=256 INIT_SIGMA=0.01 BATCH=1000 LR=0.015 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=4 CD_MAX=5 NFREQ=12 LR_BIF=0.0005 COND=1 EPSAVE=1"
+keep_epochs = [24, 38, 46]
+
+[jobs."s4-rbmx2-300s__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-rbmx2-300s__knnf"]
+jobtype = "s3model"
+runner = "chain"
+env = "KF_K=25 KF_SCALE=1.0 KF_TAU=0.025"
+extras = ["@train_preds", "@ifeat"]
+
+[jobs."s4-rbmx2-32-t"]
+jobtype = "s3model"
+runner = "rbm"
+env = "H=32 EPOCHS=1 SEED=9002 INIT_SIGMA=0.008 BATCH=50 LR=0.004 MOM=0.9 WD=0.0012 LR_BU=0.0 LR_BUT=0.0 CD_EVERY=3 CD_MAX=5 NFREQ=0 LR_BIF=0.0 COND=1 TRANSPOSE=1"
+
+[jobs."s4-rbmx2-400"]
+jobtype = "s3model_ifeat"
+runner = "rbm"
+env = "H=400 EPOCHS=30 SEED=128 INIT_SIGMA=0.01 BATCH=500 LR=0.02 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=5 CD_MAX=5 NFREQ=8 LR_BIF=0.0 COND=1 SUBSCORES=1"
+
+[jobs."s4-rbmx2-400__knnf"]
+jobtype = "s3model"
+runner = "chain"
+env = "KF_K=25 KF_SCALE=1.0 KF_TAU=0.025"
+extras = ["@train_preds", "@ifeat"]
+
+[jobs."s4-rbmx2-40"]
+jobtype = "s3model_base"
+runner = "misc"
+env = "H=40 EPOCHS=30 SEED=128 BATCH=500 LR=0.04 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=5 CD_MAX=5 MF_DIM=0 LR_MF_U=0.001 LR_MF_I=0.0005 WD_MF=0.01 NFREQ=8 LR_BIF=0.001 COND=1 LR_BIF_BUG=1"
+
+[jobs."s4-rbmx2-40__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-rbmx2-500"]
+jobtype = "s3model_ifeat"
+runner = "rbm"
+env = "H=500 EPOCHS=30 SEED=128 INIT_SIGMA=0.01 BATCH=500 LR=0.02 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=5 CD_MAX=5 NFREQ=8 LR_BIF=0.0 COND=1"
+
+[jobs."s4-rbmx2-500__knnf"]
+jobtype = "s3model"
+runner = "chain"
+env = "W=1.1 KF_K=15 KF_SCALE=1.5 KF_TAU=0.0"
+extras = ["@train_preds", "@ifeat"]
+
+[jobs."s4-rbmx2-500bp"]
+jobtype = "s3model_ifeat"
+runner = "rbm"
+env = "HT=p H=500 EPOCHS=30 SEED=350 INIT_SIGMA=0.01 BATCH=500 LR=0.015 MOM=0.9 WD=0.0008 LR_BU=0.002 LR_BUT=0.001 CD_EVERY=4 CD_MAX=5 NFREQ=12 LR_BIF=0.0003 COND=1 EPSAVE=1"
+keep_epochs = [29]
+
+[jobs."s4-rbmx2-500bp__knnf"]
+jobtype = "s3model"
+runner = "chain"
+env = "KF_K=25 KF_SCALE=1.0 KF_TAU=0.025"
+extras = ["@train_preds", "@ifeat"]
+
+[jobs."s4-rbmx2-600"]
+jobtype = "s3model"
+runner = "rbm"
+env = "H=600 EPOCHS=27 SEED=128 INIT_SIGMA=0.01 BATCH=500 LR=0.02 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=5 CD_MAX=5 NFREQ=8 LR_BIF=0.0 COND=1 EPSAVE=1"
+keep_epochs = [27]
+
+[jobs."s4-rbmx2-60"]
+jobtype = "s3model_base"
+runner = "misc"
+env = "H=60 EPOCHS=30 SEED=128 BATCH=500 LR=0.04 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=5 CD_MAX=5 MF_DIM=0 LR_MF_U=0.001 LR_MF_I=0.0005 WD_MF=0.01 NFREQ=8 LR_BIF=0.001 COND=1 LR_BIF_BUG=1"
+
+[jobs."s4-rbmx2-60__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+# n_epochs 27 (src/bin/rbmx2-2.rs says 3; 27 reproduces the stored _ep03/_ep24/_ep27)
+[jobs."s4-rbmx2-800bp"]
+jobtype = "s3model"
+runner = "rbm"
+env = "HT=p H=800 EPOCHS=27 SEED=700 INIT_SIGMA=0.01 BATCH=1000 LR=0.02 MOM=0.9 WD=0.001 LR_BU=0.001 LR_BUT=0.0005 CD_EVERY=5 CD_MAX=5 NFREQ=8 LR_BIF=0.0 COND=1 EPSAVE=1"
+keep_epochs = [3, 24, 27]
+
+[jobs."s4-rbmx2-8e"]
+jobtype = "s3model_ifeat"
+runner = "rbm"
+env = "HT=e EA=0.0 EB=1.0 H=8 EPOCHS=4 SEED=128 INIT_SIGMA=0.01 BATCH=500 LR=0.005 MOM=0.9 WD=0.001 LR_BU=0.0 LR_BUT=0.0 CD_EVERY=3 CD_MAX=5 NFREQ=8 LR_BIF=0.0 COND=1"
+
+[jobs."s4-rbmx2-8e__knnf"]
+jobtype = "s3model"
+runner = "chain"
+env = "KF_K=25 KF_SCALE=1.0 KF_TAU=0.025"
+extras = ["@train_preds", "@ifeat"]
+
+# --- nn: adopted from the split_4 sandbox (preds_lab/s4pilot/adopt.py; config checked with cfgcheck.sh) ---
+
+[jobs."s4-dnn-16"]
+jobtype = "s3model"
+runner = "dnn"
+env = "D=16 H1=64 H2=32 NMF=192 EPOCHS=14 EPSAVE=1"
+
+[jobs."s4-dnn-64"]
+jobtype = "s3model"
+runner = "dnn"
+env = "D=64 H1=96 H2=48 NMF=192 EPOCHS=5 DECAY=0.85 EPSAVE=1"
+
+[jobs."s4-dnn-24"]
+jobtype = "s3model_base"
+runner = "dnn"
+env = "D=24 H1=96 H2=64 NMF=256 SEED=43 EPOCHS=8 DECAY=0.87"
+
+[jobs."s4-dnn-24__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-dnn-24__dnn-16"]
+jobtype = "s3model_base"
+runner = "dnn"
+env = "D=16 H1=64 H2=32 NMF=192 EPOCHS=8"
+extra_args = ["--target", "1.0*s4-dnn-24"]
+extras = ["@train_preds"]
+
+[jobs."s4-dnn-24__dnn-16__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-dnn-24__dnn-16p50"]
+jobtype = "s3model_base"
+runner = "dnn"
+env = "D=16 H1=64 H2=32 NMF=192 EPOCHS=8"
+extra_args = ["--target", "0.5*s4-dnn-24"]
+extras = ["@train_preds"]
+
+[jobs."s4-dnn-24__dnn-16p50__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-dnn-24__dnn-24p50"]
+jobtype = "s3model"
+runner = "dnn"
+env = "D=24 H1=96 H2=64 NMF=256 EPOCHS=8 DECAY=0.87"
+extra_args = ["--target", "0.5*s4-dnn-24"]
+extras = ["@train_preds"]
+
+[jobs."s4-dnn-24__asym-16p75"]
+jobtype = "s3model_base"
+runner = "chain"
+env = "W=0.75"
+extras = ["@train_preds"]
+
+[jobs."s4-dnn-24__asym-16p75__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-dnn-24__dnn-16p50__asym-16p50"]
+jobtype = "s3model"
+runner = "chain"
+env = "W=0.5"
+extras = ["@train_preds"]
+
+[jobs."s4-dnn-24__dnn-16p50__asym-16p75"]
+jobtype = "s3model_base"
+runner = "chain"
+env = "W=0.75"
+extras = ["@train_preds"]
+
+[jobs."s4-dnn-24__dnn-16p50__asym-16p75__knn3b"]
+jobtype = "s3model"
+runner = "chain"
+env = "K3_THR=0.10 K3_KMIN=20 K3_KMAX=150 K3_SHR=5000.0 K3_X=0.6"
+extras = ["@train_preds"]
+
+[jobs."s4-dnn-24__dnn-16p50__asym-16p75__knn3c"]
+jobtype = "s3model"
+runner = "chain"
+env = "K3_THR=0.40 K3_KMIN=5 K3_KMAX=25 K3_SHR=50000.0 K3_X=1.0"
+extras = ["@train_preds"]
+
+[jobs."s4-dnn-24__attn-32"]
+jobtype = "s3model"
+runner = "attn"
+env = "D=32 POOL=32 NMF=0 EPOCHS=10"
+extra_args = ["--target", "1.0*s4-dnn-24"]
+extras = ["@train_preds"]
+
+# epoch 6 of the 8-epoch search run (lr decay depends on the epoch only)
+[jobs."s4-tsvdx5-120o__dnn-16p50"]
+jobtype = "s3model"
+runner = "dnn"
+env = "D=16 H1=64 H2=32 NMF=192 EPOCHS=6"
+extra_args = ["--target", "0.5*s4-tsvdx5-120o"]
+extras = ["@train_preds"]
+
+[jobs."s4-attn-32"]
+jobtype = "s3model_base"
+runner = "attn"
+env = "D=32 POOL=32 NMF=192 EPOCHS=12 EPSAVE=1"
+
+[jobs."s4-attn-32__nlpp"]
+jobtype = "s3model_base"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-attn-32__nlpp__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-attn-32-t"]
+jobtype = "s3model"
+runner = "attn"
+env = "D=32 POOL=32 NMF=192 EPOCHS=12 EPSAVE=1 TRANSPOSE=1"
+
+# --- tx: adopted from the split_4 sandbox (preds_lab/s4pilot/adopt.py; config checked with cfgcheck.sh) ---
+
+[jobs."s4-tsvdx4-1600lm"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=1600 EPOCHS=2 SEED=1600 TBINS=29 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=13 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 EPSAVE=1"
+keep_epochs = [2]
+
+[jobs."s4-tsvdx4-160o"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=160 EPOCHS=28 SEED=64 TBINS=20 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.0015 LR_U2=1e-5 LR_UB=0.006 LR_UBD=0.006 LR_I=0.0072 LR_IB=0.0072 LR_Y=0.0012 LR_YB=2e-6 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.0001 LR_TA=1.5e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.04 REG_U2=0.4 REG_UD=0.04 REG_I=0.007 REG_Y=0.04 REG_YD=0.04 SIGMA_IQF=0.005 SIGMA_U=0.0 SIGMA_I=0.005 SIGMA_Y=0.005 SIGMA_YD=0.005 RESET=1024 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0 ORD=1 SUBSCORES=1"
+
+# transposed; TR_LEGACY=1 keeps its train preds in the transposed order, as tsvdx4-2.rs did
+[jobs."s4-tsvdx4-16-t"]
+jobtype = "s3model_ifeat"
+runner = "tx"
+env = "F=16 EPOCHS=4 SEED=9001 TBINS=22 BETA=0.35 FBINS=12 LR_U=0.004 LR_UD=0.0015 LR_U2=1e-5 LR_UB=0.004 LR_UBD=0.0035 LR_I=0.0025 LR_IB=0.0028 LR_Y=0.0004 LR_YB=2e-5 LR_YD=0.0002 LR_TU=0.0 LR_TI=0.0002 LR_TA=2e-5 LR_IBF=4e-5 LR_IQF=0.0 LR_CU=0.0015 REG_IQF=0.007 REG_CU=0.008 REG_U=0.008 REG_U2=0.3 REG_UD=0.035 REG_I=0.045 REG_Y=0.035 REG_YD=0.025 SIGMA_IQF=0.0 SIGMA_U=0.006 SIGMA_I=0.0012 SIGMA_Y=0.003 SIGMA_YD=0.008 RESET=1024 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=1 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 EPSAVE=1 TRANSPOSE=1 TR_LEGACY=1"
+keep_epochs = [1]
+
+# the stored preds_2/tsvdx4-16-t__knnf is from older code; qual from a run of this job
+[jobs."s4-tsvdx4-16-t__knnf"]
+jobtype = "s3model"
+runner = "chain"
+env = "KF_K=25 KF_SCALE=1.0 KF_TAU=0.025"
+extras = ["@train_preds", "@ifeat"]
+
+[jobs."s4-tsvdx4-400lm"]
+jobtype = "s3model_ifeat"
+runner = "tx"
+env = "F=400 EPOCHS=20 SEED=42 TBINS=29 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=13 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=1 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 EPSAVE=1 SUBSCORES=1"
+keep_epochs = [3, 15]  # chosen 2026-12-11 instead of the old tsvdx4-400lm__epochs blend (epoch_select.py)
+
+[jobs."s4-tsvdx4-400lm__knnf"]
+jobtype = "s3model"
+runner = "chain"
+env = "KF_K=25 KF_SCALE=1.0 KF_TAU=0.025"
+extras = ["@train_preds", "@ifeat"]
+
+[jobs."s4-tsvdx4-60__knns"]
+jobtype = "s3model"
+runner = "chain"
+env = "KS_K=25 KS_SHR=100.0 KS_SCALE=1.0 KS_TAU=0.025"
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx4-60o__knns"]
+jobtype = "s3model"
+runner = "chain"
+env = "KS_K=50 KS_SHR=100.0 KS_SCALE=0.5 KS_TAU=0.0"
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx4-60o"]
+jobtype = "s3model_base"
+runner = "tx"
+env = "F=60 EPOCHS=28 SEED=64 TBINS=20 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.0015 LR_U2=1e-5 LR_UB=0.006 LR_UBD=0.006 LR_I=0.0072 LR_IB=0.0072 LR_Y=0.0012 LR_YB=2e-6 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.0001 LR_TA=1.5e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.04 REG_U2=0.4 REG_UD=0.04 REG_I=0.007 REG_Y=0.04 REG_YD=0.04 SIGMA_IQF=0.005 SIGMA_U=0.0 SIGMA_I=0.005 SIGMA_Y=0.005 SIGMA_YD=0.005 RESET=1024 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0 ORD=1 EPSAVE=1"
+keep_epochs = [25]  # chosen 2026-12-11 instead of the old tsvdx4-60o__epochs blend (epoch_select.py)
+
+[jobs."s4-tsvdx4-60"]
+jobtype = "s3model_base"
+runner = "tx"
+env = "F=60 EPOCHS=20 SEED=42 TBINS=29 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=13 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0 EPSAVE=1"
+keep_epochs = [3, 15]  # chosen 2026-12-11 instead of the old tsvdx4-60__epochs blend (epoch_select.py)
+
+[jobs."s4-tsvdx4-80o"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=80 EPOCHS=28 SEED=64 TBINS=20 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.0015 LR_U2=1e-5 LR_UB=0.006 LR_UBD=0.006 LR_I=0.0072 LR_IB=0.0072 LR_Y=0.0012 LR_YB=2e-6 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.0001 LR_TA=1.5e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.04 REG_U2=0.4 REG_UD=0.04 REG_I=0.007 REG_Y=0.04 REG_YD=0.04 SIGMA_IQF=0.005 SIGMA_U=0.0 SIGMA_I=0.005 SIGMA_Y=0.005 SIGMA_YD=0.005 RESET=1024 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0 ORD=1 SUBSCORES=1"
+
+[jobs."s4-tsvdx4-d0tb__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx4-d0tb"]
+jobtype = "s3model_base"
+runner = "tx"
+env = "F=0 EPOCHS=5 SEED=8003 TBINS=29 BETA=0.3 FBINS=16 LR_U=0.0 LR_UD=0.0 LR_U2=0.0 LR_UB=0.012 LR_UBD=0.012 LR_I=0.0 LR_IB=0.012 LR_Y=0.0 LR_YB=0.0 LR_YD=0.0 LR_TU=0.003 LR_TI=0.001 LR_TA=0.0001 LR_IBF=0.0003 LR_IQF=0.0 LR_CU=0.006 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.0 SIGMA_U=0.0 SIGMA_I=0.0 SIGMA_Y=0.0 SIGMA_YD=0.0 RESET=1024 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 EPSAVE=1"
+keep_epochs = [2, 5]  # chosen 2026-12-11 instead of the old tsvdx4-d0tb__epochs blend (epoch_select.py)
+
+[jobs."s4-tsvdx4-h8nb__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx4-h8nb"]
+jobtype = "s3model_base"
+runner = "tx"
+env = "F=8 EPOCHS=5 SEED=8007 TBINS=29 BETA=0.3 FBINS=16 LR_U=0.012 LR_UD=0.0 LR_U2=3e-5 LR_UB=0.0 LR_UBD=0.0 LR_I=0.015 LR_IB=0.0 LR_Y=0.003 LR_YB=0.0 LR_YD=0.0 LR_TU=0.0 LR_TI=0.0 LR_TA=0.0 LR_IBF=0.0 LR_IQF=0.0 LR_CU=0.0 REG_IQF=0.007 REG_CU=0.01 REG_U=0.03 REG_U2=0.4 REG_UD=0.04 REG_I=0.005 REG_Y=0.03 REG_YD=0.02667 SIGMA_IQF=0.0 SIGMA_U=0.003 SIGMA_I=0.008 SIGMA_Y=0.005 SIGMA_YD=0.0 RESET=1024 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 EPSAVE=1"
+keep_epochs = [1]
+
+[jobs."s4-tsvdx4-l32nb"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=32 EPOCHS=5 SEED=8011 TBINS=29 BETA=0.3 FBINS=16 LR_U=0.01 LR_UD=0.0 LR_U2=2.5e-5 LR_UB=0.0 LR_UBD=0.0 LR_I=0.02 LR_IB=0.0 LR_Y=0.002 LR_YB=0.0 LR_YD=0.0 LR_TU=0.0 LR_TI=0.0 LR_TA=0.0 LR_IBF=0.0 LR_IQF=0.0 LR_CU=0.0 REG_IQF=0.007 REG_CU=0.01 REG_U=0.03 REG_U2=0.4 REG_UD=0.04 REG_I=0.004 REG_Y=0.03 REG_YD=0.02667 SIGMA_IQF=0.0 SIGMA_U=0.003 SIGMA_I=0.008 SIGMA_Y=0.005 SIGMA_YD=0.0 RESET=1024 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 EPSAVE=1"
+keep_epochs = [3]
+
+[jobs."s4-tsvdx4-m1n"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=1 EPOCHS=5 SEED=8012 TBINS=29 BETA=0.3 FBINS=16 LR_U=0.0 LR_UD=0.0 LR_U2=0.0 LR_UB=0.015 LR_UBD=0.015 LR_I=0.0108 LR_IB=0.0108 LR_Y=0.004 LR_YB=0.0002 LR_YD=0.0 LR_TU=0.0 LR_TI=0.000675 LR_TA=6.75e-5 LR_IBF=0.00015 LR_IQF=1.5e-5 LR_CU=0.006 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.03 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0 SIGMA_I=0.005 SIGMA_Y=0.008 SIGMA_YD=0.0 RESET=1024 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0"
+
+[jobs."s4-tsvdx4-n8nbo__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx4-n8nbo"]
+jobtype = "s3model_base"
+runner = "tx"
+env = "F=8 EPOCHS=5 SEED=8013 TBINS=20 BETA=0.3 FBINS=16 LR_U=0.015 LR_UD=0.0 LR_U2=0.0 LR_UB=0.0 LR_UBD=0.0 LR_I=0.018 LR_IB=0.0 LR_Y=0.003 LR_YB=0.0 LR_YD=0.0 LR_TU=0.0 LR_TI=0.0 LR_TA=0.0 LR_IBF=0.0 LR_IQF=0.0 LR_CU=0.0 REG_IQF=0.007 REG_CU=0.01 REG_U=0.03 REG_U2=0.4 REG_UD=0.04 REG_I=0.005 REG_Y=0.03 REG_YD=0.02667 SIGMA_IQF=0.0 SIGMA_U=0.003 SIGMA_I=0.008 SIGMA_Y=0.005 SIGMA_YD=0.0 RESET=1024 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 ORD=1"
+
+[jobs."s4-tsvdx4-p0tbo__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx4-p0tbo"]
+jobtype = "s3model_base"
+runner = "tx"
+env = "F=0 EPOCHS=5 SEED=8014 TBINS=29 BETA=0.3 FBINS=16 LR_U=0.0 LR_UD=0.0 LR_U2=0.0 LR_UB=0.018 LR_UBD=0.018 LR_I=0.0 LR_IB=0.015 LR_Y=0.0 LR_YB=0.0 LR_YD=0.0 LR_TU=0.003 LR_TI=0.001 LR_TA=0.0001 LR_IBF=0.0003 LR_IQF=0.0 LR_CU=0.006 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.0 SIGMA_U=0.0 SIGMA_I=0.0 SIGMA_Y=0.0 SIGMA_YD=0.0 RESET=1024 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 ORD=1"
+
+[jobs."s4-tsvdx4-s20fo"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=20 EPOCHS=10 SEED=9003 TBINS=25 BETA=0.3 FBINS=24 LR_U=0.004 LR_UD=0.002 LR_U2=1.5e-5 LR_UB=0.007 LR_UBD=0.007 LR_I=0.008 LR_IB=0.008 LR_Y=0.0015 LR_YB=5e-6 LR_YD=0.0004 LR_TU=0.0 LR_TI=0.00015 LR_TA=2e-5 LR_IBF=8e-5 LR_IQF=8e-6 LR_CU=0.003 REG_IQF=0.005 REG_CU=0.008 REG_U=0.02 REG_U2=0.3 REG_UD=0.02 REG_I=0.004 REG_Y=0.02 REG_YD=0.02 SIGMA_IQF=0.005 SIGMA_U=0.0 SIGMA_I=0.005 SIGMA_Y=0.005 SIGMA_YD=0.005 RESET=1024 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 ORD=1 EPSAVE=1"
+keep_epochs = [8]
+
+[jobs."s4-tsvdx4-t8cu"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=8 EPOCHS=8 SEED=9004 TBINS=29 BETA=0.3 FBINS=16 LR_U=0.006 LR_UD=0.0 LR_U2=1.5e-5 LR_UB=0.006 LR_UBD=0.006 LR_I=0.008 LR_IB=0.008 LR_Y=0.005 LR_YB=0.0005 LR_YD=0.0 LR_TU=0.0 LR_TI=0.0003 LR_TA=3e-5 LR_IBF=0.0001 LR_IQF=1e-5 LR_CU=0.05 REG_IQF=0.007 REG_CU=0.003 REG_U=0.04 REG_U2=0.4 REG_UD=0.04 REG_I=0.006 REG_Y=0.02 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.003 SIGMA_I=0.008 SIGMA_Y=0.008 SIGMA_YD=0.0 RESET=3 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 EPSAVE=1"
+keep_epochs = [6]
+
+[jobs."s4-tsvdx5-1200lm"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=1200 EPOCHS=23 SEED=42 TBINS=32 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=1024 NBR=100 REG_W=0.002 LR_WD=0.0 REG_WD=0.0 WB=0.8 WF=0.8 WN=0.8 LAMBDA1=25.0 LAMBDA2=10.0 LR_W=0.0015 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 EPSAVE=1 SUBSCORES=1"
+keep_epochs = [9, 20]  # chosen 2026-12-12 instead of the old tsvdx5-1200lm__epochs blend (epoch_select.py)
+
+[jobs."s4-tsvdx5-120o__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx5-120o"]
+jobtype = "s3model_base"
+runner = "tx"
+env = "F=120 EPOCHS=28 SEED=64 TBINS=20 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.0015 LR_U2=1e-5 LR_UB=0.006 LR_UBD=0.006 LR_I=0.0072 LR_IB=0.0072 LR_Y=0.0012 LR_YB=2e-6 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.0001 LR_TA=1.5e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.04 REG_U2=0.4 REG_UD=0.04 REG_I=0.007 REG_Y=0.04 REG_YD=0.04 SIGMA_IQF=0.005 SIGMA_U=0.0 SIGMA_I=0.005 SIGMA_Y=0.005 SIGMA_YD=0.005 RESET=1024 NBR=100 REG_W=0.002 LR_WD=0.0 REG_WD=0.0 WB=0.8 WF=0.8 WN=0.8 LAMBDA1=25.0 LAMBDA2=10.0 LR_W=0.0015 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0 ORD=1 EPSAVE=1 SUBSCORES=1"
+keep_epochs = [25]  # chosen 2026-12-12 instead of the old tsvdx5-120o__epochs blend (epoch_select.py)
+
+[jobs."s4-tsvdx5-120"]
+jobtype = "s3model_ifeat"
+runner = "tx"
+env = "F=120 EPOCHS=23 SEED=42 TBINS=32 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=1024 NBR=100 REG_W=0.002 LR_WD=0.0 REG_WD=0.0 WB=0.8 WF=0.8 WN=0.8 LAMBDA1=25.0 LAMBDA2=10.0 LR_W=0.0015 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=1 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0"
+
+# on tsvdx5-120's item factors (KF_FACT)
+[jobs."s4-tsvdx5-150__nlpp__knnf"]
+jobtype = "s3model"
+runner = "chain"
+env = "KF_K=25 KF_SCALE=3.5 KF_TAU=0.1 KF_FACT=s4-tsvdx5-120.ifeat"
+inputs_from = ["s4-tsvdx5-120"]
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx5-150__nlpp"]
+jobtype = "s3model_base"
+runner = "chain"
+env = "NL_REGS=1"
+inputs_from = ["s4-tsvdx5-150__nlpp_paropt"]
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx5-150o"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=150 EPOCHS=25 SEED=64 TBINS=20 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.0015 LR_U2=1e-5 LR_UB=0.006 LR_UBD=0.006 LR_I=0.0072 LR_IB=0.0072 LR_Y=0.0012 LR_YB=2e-6 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.0001 LR_TA=1.5e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.04 REG_U2=0.4 REG_UD=0.04 REG_I=0.007 REG_Y=0.04 REG_YD=0.04 SIGMA_IQF=0.005 SIGMA_U=0.0 SIGMA_I=0.005 SIGMA_Y=0.005 SIGMA_YD=0.005 RESET=1024 NBR=120 REG_W=0.002 LR_WD=0.0 REG_WD=0.0 WB=1.2 WF=1.2 WN=1.2 LAMBDA1=25.0 LAMBDA2=10.0 LR_W=0.0015 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0 ORD=1 EPSAVE=1 SUBSCORES=1"
+keep_epochs = [6, 16, 24]
+
+[jobs."s4-tsvdx5-150"]
+jobtype = "s3model_base"
+runner = "tx"
+env = "F=150 EPOCHS=23 SEED=42 TBINS=32 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=1024 NBR=100 REG_W=0.002 LR_WD=0.0 REG_WD=0.0 WB=0.8 WF=0.8 WN=0.8 LAMBDA1=25.0 LAMBDA2=10.0 LR_W=0.0015 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0 SUBSCORES=1"
+
+[jobs."s4-tsvdx5-20"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=20 EPOCHS=20 SEED=42 TBINS=32 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=1024 NBR=25 REG_W=0.002 LR_WD=0.0 REG_WD=0.0 WB=0.8 WF=0.8 WN=0.8 LAMBDA1=25.0 LAMBDA2=10.0 LR_W=0.002 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0 SUBSCORES=1"
+
+[jobs."s4-tsvdx5-300__nlpp__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx5-300__nlpp"]
+jobtype = "s3model_base"
+runner = "chain"
+env = "NL_REGS=1"
+inputs_from = ["s4-tsvdx5-300__nlpp_paropt"]
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx5-300"]
+jobtype = "s3model_base"
+runner = "tx"
+env = "F=300 EPOCHS=23 SEED=42 TBINS=32 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=10 NBR=100 REG_W=0.002 LR_WD=0.0 REG_WD=0.0 WB=0.8 WF=0.8 WN=0.8 LAMBDA1=25.0 LAMBDA2=10.0 LR_W=0.0015 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0 EPSAVE=1"
+
+[jobs."s4-tsvdx5-400__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx5-400__nlpp__knn3"]
+jobtype = "s3model"
+runner = "chain"
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx5-400__nlpp"]
+jobtype = "s3model_base"
+runner = "chain"
+env = "NL_REGS=1"
+inputs_from = ["s4-tsvdx5-400__nlpp_paropt"]
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx5-400"]
+jobtype = "s3model_base"
+runner = "tx"
+env = "F=400 EPOCHS=26 SEED=42 TBINS=32 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=10 NBR=100 REG_W=0.002 LR_WD=0.0 REG_WD=0.0 WB=0.8 WF=0.8 WN=0.8 LAMBDA1=25.0 LAMBDA2=10.0 LR_W=0.0015 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0"
+
+[jobs."s4-tsvdx5-40"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=25 SEED=42 TBINS=32 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=1024 NBR=25 REG_W=0.002 LR_WD=0.0 REG_WD=0.0 WB=0.8 WF=0.8 WN=0.8 LAMBDA1=25.0 LAMBDA2=10.0 LR_W=0.002 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0 SUBSCORES=1"
+
+[jobs."s4-tsvdx5-60"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=60 EPOCHS=23 SEED=42 TBINS=32 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=1024 NBR=50 REG_W=0.002 LR_WD=0.0 REG_WD=0.0 WB=0.8 WF=0.8 WN=0.8 LAMBDA1=25.0 LAMBDA2=10.0 LR_W=0.002 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0"
+
+# NLPP regularisation searches (start simplex as in src/bin/tsvdx5-2.rs's run_paropt; tsvdx5-400 shares
+# tsvdx5-1000's). Adopted: the sandbox's regs files and logs, the start config checked against `fit paropt`.
+[jobs."s4-tsvdx5-150__nlpp_paropt"]
+jobtype = "s4paropt"
+env = "NL_RA=8.02449,0.44670206,39.480854,39764.363,116.59052,2.9861756e-6,430561.13,5.7766872e-5 NL_RB=0.0028033287,0.24241549,1.304104,1689.8875,6.817317e-8,0.12698959,4096.8228,1490.0216"
+inputs_from = ["s4-tsvdx5-150"]
+extras = ["@train_preds"]
+outputs = ["{preds}/{name}.out", "{preds}/s4-tsvdx5-150__nlpp_regs.npy"]
+
+[jobs."s4-tsvdx5-300__nlpp_paropt"]
+jobtype = "s4paropt"
+env = "NL_RA=7.0363865,0.3988001,2.5923166,10831.524,61.713535,5.4500247e-6,245677.72,0.0012987673 NL_RB=0.017870171,0.24616595,2.397998,6.3064556,1.6548915e-7,0.069282666,8500.04,1451.2802"
+inputs_from = ["s4-tsvdx5-300"]
+extras = ["@train_preds"]
+outputs = ["{preds}/{name}.out", "{preds}/s4-tsvdx5-300__nlpp_regs.npy"]
+
+[jobs."s4-tsvdx5-400__nlpp_paropt"]
+jobtype = "s4paropt"
+env = "NL_RA=6.7,0.9,13.8,15070.0,84.4,3e-6,100478.9,0.0007 NL_RB=0.02,0.68,1.4,27.3,3e-7,0.003,14112.5,1042.1"
+inputs_from = ["s4-tsvdx5-400"]
+extras = ["@train_preds"]
+outputs = ["{preds}/{name}.out", "{preds}/s4-tsvdx5-400__nlpp_regs.npy"]
+
+# --- tx: adopted from the split_4 sandbox (preds_lab/s4pilot/adopt.py; config checked with cfgcheck.sh) ---
+
+[jobs."s4-tsvdx4-2400lm"]
+jobtype = "s3model_base"
+runner = "tx"
+env = "F=2400 EPOCHS=25 SEED=2400 TBINS=32 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=13 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 SUBSCORES=1"
+
+[jobs."s4-tsvdx4-2400lm__knns"]
+jobtype = "s3model"
+runner = "chain"
+env = "W=1.2 KS_K=15 KS_SHR=100.0 KS_SCALE=1.0 KS_TAU=0.5"
+extras = ["@train_preds"]
+
+# --- cfnade: adopted from the split_4 sandbox (preds_lab/s4pilot/adopt.py; config checked with cfgcheck.sh) ---
+
+[jobs."s4-cfnade-12"]
+jobtype = "s3model"
+runner = "nade"
+env = "H=40 RANK=12 EPOCHS=40 MS1=64 MS2=72 SWA=18 EPSAVE=1"
+keep_epochs = [40]
+
+[jobs."s4-cfnade-48"]
+jobtype = "s3model"
+runner = "nade"
+env = "H=160 RANK=48 EPOCHS=95 MS1=64 MS2=72 SWA=18 EPSAVE=1"
+keep_epochs = [25, 95]
+
+[jobs."s4-cfnade-96"]
+jobtype = "s3model"
+runner = "nade"
+env = "H=320 RANK=96 EPOCHS=95 MS1=64 MS2=72 SWA=18 EPSAVE=1"
+keep_epochs = [10, 95]
+
+# SWA off: swa_start beyond n_epochs (usize::MAX), as src/bin/cfnade-2.rs run_preset_noswa
+[jobs."s4-cfnade-96r"]
+jobtype = "s3model"
+runner = "nade"
+env = "H=320 RANK=96 EPOCHS=95 MS1=64 MS2=72 SWA=18446744073709551615 EPSAVE=1"
+keep_epochs = [95]
+
+# tsvdx6-300 (src/bin/tsvdx6-300-2.rs: TxModel with the neighborhood and the same-day neighborhood);
+# config checked against the split_2 binary's (cfgcheck.sh). Run as this job (probe phase, 2026-12-10).
+[jobs."s4-tsvdx6-300"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=300 EPOCHS=23 SEED=42 TBINS=32 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=10 NBR=100 REG_W=0.002 LR_WD=0.001 REG_WD=0.002 WB=0.8 WF=0.8 WN=0.8 LAMBDA1=25.0 LAMBDA2=10.0 LR_W=0.0015 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=0 FULL_SU=1 LAZY_DAY=0 EPSAVE=1"
+keep_epochs = [3, 12, 20]
+
+# 2026-12-12 (user): two bases of old __epochs blends, run as these jobs (config checked against
+# tsvdx4-2.rs / rbmx2-2.rs with cfgcheck.sh); epochs to keep chosen afterwards (epoch_select.py).
+[jobs."s4-tsvdx4-q16tb"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=16 EPOCHS=8 SEED=9001 TBINS=48 BETA=0.3 FBINS=16 LR_U=0.005 LR_UD=0.002 LR_U2=1e-5 LR_UB=0.005 LR_UBD=0.005 LR_I=0.006 LR_IB=0.006 LR_Y=0.001 LR_YB=5e-5 LR_YD=0.0004 LR_TU=0.0003 LR_TI=0.0004 LR_TA=4e-5 LR_IBF=0.0001 LR_IQF=1e-5 LR_CU=0.004 REG_IQF=0.007 REG_CU=0.01 REG_U=0.04 REG_U2=0.4 REG_UD=0.03 REG_I=0.006 REG_Y=0.03 REG_YD=0.02 SIGMA_IQF=0.005 SIGMA_U=0.002 SIGMA_I=0.006 SIGMA_Y=0.004 SIGMA_YD=0.01 RESET=1024 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=0 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 EPSAVE=1"
+keep_epochs = [5]  # chosen 2026-12-12 instead of the old tsvdx4-q16tb__epochs blend (epoch_select.py)
+
+# TxModel on 0.9 x rbmx2-10's residual
+[jobs."s4-rbmx2-10__tsvdx4-10lm"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=10 EPOCHS=12 SEED=42 TBINS=29 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=13 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=1 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 EPSAVE=1 SUBSCORES=1"
+keep_epochs = [1]  # chosen 2026-12-12 instead of the old rbmx2-10__tsvdx4-10lm__epochs blend (epoch_select.py)
+extra_args = ["--target", "0.9*s4-rbmx2-10"]
+extras = ["@train_preds"]
+
+# tsvdx4-4800lm (src/bin/tsvdx4-2.rs run_lm; config checked with cfgcheck.sh), 2026-12-12 (user): the probe
+# phase run as this job; the qual side of the stored split_2 columns (tsvdx4 family, deterministic).
+[jobs."s4-tsvdx4-4800lm"]
+jobtype = "s3model_ifeat"
+runner = "tx"
+env = "F=4800 EPOCHS=27 SEED=2400 TBINS=32 BETA=0.3 FBINS=16 LR_U=0.003 LR_UD=0.00125 LR_U2=7e-6 LR_UB=0.0031 LR_UBD=0.003 LR_I=0.0036 LR_IB=0.0036 LR_Y=0.0005 LR_YB=2.5e-5 LR_YD=0.000267 LR_TU=0.0 LR_TI=0.000225 LR_TA=2.25e-5 LR_IBF=5e-5 LR_IQF=5e-6 LR_CU=0.002 REG_IQF=0.007 REG_CU=0.01 REG_U=0.0504 REG_U2=0.4 REG_UD=0.04 REG_I=0.00735 REG_Y=0.04 REG_YD=0.02667 SIGMA_IQF=0.005 SIGMA_U=0.0015 SIGMA_I=0.005 SIGMA_Y=0.00333 SIGMA_YD=0.009 RESET=13 NBR=0 REG_W=0.0 LR_WD=0.0 REG_WD=0.0 WB=1.0 WF=1.0 WN=1.0 LAMBDA1=0.0 LAMBDA2=0.0 SHUFFLE=1 SUM_ERR_BUG=0 IFEAT=1 UFEAT=0 LM=1 FULL_SU=1 LAZY_DAY=0 EPSAVE=1"
+keep_epochs = [3, 13, 21]
+
+# --- Voting features for the blends (2026-12-12, user) ---
+[jobs.s4-vfeat1]
+jobtype = "vfeat"
+voting = ["all"]
+
+# GRU (2026-12-12, user): split_3's s3-gru100 recipe (rating GRU + day-level NSVD1 GRU, H = F = 100,
+# NEMB_D = 50, sync training with merge sum / sqrt(k), averaging from epoch 10) with a smaller GRU weight
+# init (SIGMA_W 0.05 instead of 0.1) and 50 epochs instead of 40. SUBSCORES=1 also writes the column's
+# parts s4-gru100-{bias,mf,gru} (src/gru.rs). Both phases in parallel.
+[jobs."s4-gru100"]
+jobtype = "s3model"
+runner = "gru"
+env = "NFEAT=100 NHID=100 NEMB_D=50 BATCH=8 SEED=65 AVG_START=10 EPOCHS=50 MERGE=sqrt PAR_PHASES=1 SIGMA_W=0.05 SUBSCORES=1"
+
+# --- Sequential set (2026-12-12, user): split_1's s1-txseq-* recipes, deliberately a little different here:
+# zbq / zb F=40 and SEQ_A=0.85 (split_1: F=32, 0.9); e3yr0 F=80 and SEQ_A=0.92 (split_1: F=64, 0.9).
+# zbq = separate item factor (SEQ_SEPQ=1), within-day order seeds 1-9; zb = shared item factor, seeds 1-6;
+# e3yr0 = the implicit sequence (SEQ_YR=0) + the per-day terms, seeds 42 / 43 / 44. The ensemble takes the means.
+
+[jobs."s4-txseq-zbq1"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=1 SEQ_TIE_SEED=1"
+
+[jobs."s4-txseq-zbq2"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=1 SEQ_TIE_SEED=2"
+
+[jobs."s4-txseq-zbq3"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=1 SEQ_TIE_SEED=3"
+
+[jobs."s4-txseq-zbq4"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=1 SEQ_TIE_SEED=4"
+
+[jobs."s4-txseq-zbq5"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=1 SEQ_TIE_SEED=5"
+
+[jobs."s4-txseq-zbq6"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=1 SEQ_TIE_SEED=6"
+
+[jobs."s4-txseq-zbq7"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=1 SEQ_TIE_SEED=7"
+
+[jobs."s4-txseq-zbq8"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=1 SEQ_TIE_SEED=8"
+
+[jobs."s4-txseq-zbq9"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=1 SEQ_TIE_SEED=9"
+
+[jobs."s4-txseq-zb1"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=0 SEQ_TIE_SEED=1"
+
+[jobs."s4-txseq-zb2"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=0 SEQ_TIE_SEED=2"
+
+[jobs."s4-txseq-zb3"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=0 SEQ_TIE_SEED=3"
+
+[jobs."s4-txseq-zb4"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=0 SEQ_TIE_SEED=4"
+
+[jobs."s4-txseq-zb5"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=0 SEQ_TIE_SEED=5"
+
+[jobs."s4-txseq-zb6"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=40 EPOCHS=16 SEED=42 SHUFFLE=0 RESET=10 LR_U=0.0031 LR_I=0.0036 LR_UB=0.0031 LR_IB=0.0036 REG_U=0.03 REG_I=0.005 SIGMA_U=0.004 SIGMA_I=0.005 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_YD=0 SIGMA_YD=0 LR_UD=0 LR_U2=0 LR_TA=0 LR_TI=0 LR_TU=0 LR_UBD=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 LR_CU=0 LAZY_DAY=1 UD_DIM=1 SEQ=1 SEQ_ORDER=1 SEQ_A=0.85 SEQ_BETA=0.5 SEQ_YR=2 LR_YS=0.001 REG_YS=0.001 LR_X=0.0036 REG_X=0.005 SIGMA_X=0.005 RAYON_NUM_THREADS=1 SEQ_SEPQ=0 SEQ_TIE_SEED=6"
+
+[jobs."s4-txseq-e3yr0s42"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=80 EPOCHS=20 RAYON_NUM_THREADS=1 SEQ=1 SEQ_ORDER=1 SEQ_SEPQ=0 SEQ_YR=0 SEQ_A=0.92 LR_YS=0.001 REG_YS=0.001 LR_U=0 SIGMA_U=0 LR_U2=0 SIGMA_I=0.1 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_TI=0 LR_TA=0 LR_UBD=0 LR_CU=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 SEED=42 SEQ_TIE_SEED=1 LAZY_DAY=1"
+
+[jobs."s4-txseq-e3yr0s43"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=80 EPOCHS=20 RAYON_NUM_THREADS=1 SEQ=1 SEQ_ORDER=1 SEQ_SEPQ=0 SEQ_YR=0 SEQ_A=0.92 LR_YS=0.001 REG_YS=0.001 LR_U=0 SIGMA_U=0 LR_U2=0 SIGMA_I=0.1 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_TI=0 LR_TA=0 LR_UBD=0 LR_CU=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 SEED=43 SEQ_TIE_SEED=43 LAZY_DAY=1"
+
+[jobs."s4-txseq-e3yr0s44"]
+jobtype = "s3model"
+runner = "tx"
+env = "F=80 EPOCHS=20 RAYON_NUM_THREADS=1 SEQ=1 SEQ_ORDER=1 SEQ_SEPQ=0 SEQ_YR=0 SEQ_A=0.92 LR_YS=0.001 REG_YS=0.001 LR_U=0 SIGMA_U=0 LR_U2=0 SIGMA_I=0.1 LR_Y=0 LR_YB=0 SIGMA_Y=0 LR_TI=0 LR_TA=0 LR_UBD=0 LR_CU=0 LR_IBF=0 LR_IQF=0 SIGMA_IQF=0 SEED=44 SEQ_TIE_SEED=44 LAZY_DAY=1"
+
+[jobs."s4-txseq-zbqx9"]
+jobtype = "predavg"
+inputs_from = ["s4-txseq-zbq1", "s4-txseq-zbq2", "s4-txseq-zbq3", "s4-txseq-zbq4", "s4-txseq-zbq5", "s4-txseq-zbq6", "s4-txseq-zbq7", "s4-txseq-zbq8", "s4-txseq-zbq9"]
+extra_args = ["s4-txseq-zbq1", "s4-txseq-zbq2", "s4-txseq-zbq3", "s4-txseq-zbq4", "s4-txseq-zbq5", "s4-txseq-zbq6", "s4-txseq-zbq7", "s4-txseq-zbq8", "s4-txseq-zbq9"]
+
+[jobs."s4-txseq-zbx6"]
+jobtype = "predavg"
+inputs_from = ["s4-txseq-zb1", "s4-txseq-zb2", "s4-txseq-zb3", "s4-txseq-zb4", "s4-txseq-zb5", "s4-txseq-zb6"]
+extra_args = ["s4-txseq-zb1", "s4-txseq-zb2", "s4-txseq-zb3", "s4-txseq-zb4", "s4-txseq-zb5", "s4-txseq-zb6"]
+
+[jobs."s4-txseq-e3yr0x3"]
+jobtype = "predavg"
+inputs_from = ["s4-txseq-e3yr0s42", "s4-txseq-e3yr0s43", "s4-txseq-e3yr0s44"]
+extra_args = ["s4-txseq-e3yr0s42", "s4-txseq-e3yr0s43", "s4-txseq-e3yr0s44"]
+
+# ALS NSVD1 (fit integ; split_3's s3-nsvd20-b: F=20, REG_Q / REG_Y 30, 10 epochs), here F=24, REG 25, 12 epochs.
+[jobs."s4-nsvd24"]
+jobtype = "s3model_base"
+runner = "integ"
+env = "EPOCHS=12 F=24 REG_Q=25 REG_Y=25 SORT=0 TERMS=y"
+
+# CE GRU (2026-12-14, user): Pila's grustce recipe (lab-grustce, run grustce-h50-b8-f50-seed65_sw05_p10_p2:
+# H = F = 50, NEMB / NEMB_D 10, BATCH 8, SEED 65, SIGMA_W 0.05, averaging from epoch 10, merge sum / sqrt(k))
+# with the cross-entropy head of src/gru.rs (CE=1; CLASS_COLS=1 also writes P(r=1..4) as -p1..p4). Pila's run
+# stopped at epoch 80 (quiz patience); here a fixed 80 epochs, both phases in parallel.
+[jobs."s4-grustce50"]
+jobtype = "s3model"
+runner = "gru"
+env = "CE=1 CLASS_COLS=1 NFEAT=50 NHID=50 NEMB=10 NEMB_D=10 BATCH=8 SEED=65 SIGMA_W=0.05 AVG_START=10 MERGE=sqrt EPOCHS=80 PAR_PHASES=1"
+
+# tsvdx4-4800lm chains (src/bin/tsvdx4-2.rs run_knnf / run_knns / run_knn_d; the stored preds_2 .cfg / .out agree):
+# the probe phase run as these jobs, the qual side the stored split_2 columns' (deterministic family).
+[jobs."s4-tsvdx4-4800lm__knnf"]
+jobtype = "s3model"
+runner = "chain"
+env = "KF_K=25 KF_SCALE=1.0 KF_TAU=0.025"
+extras = ["@train_preds", "@ifeat"]
+
+[jobs."s4-tsvdx4-4800lm__knns"]
+jobtype = "s3model"
+runner = "chain"
+env = "W=0.9 KS_K=40 KS_SHR=100 KS_SCALE=3.0 KS_TAU=0.05"
+extras = ["@train_preds"]
+
+[jobs."s4-tsvdx4-4800lm_diff1"]
+jobtype = "s3sim"
+inputs = ["src/bin/fit.rs", "{preds}/s4-tsvdx4-4800lm.{tr}.npy", "{preds}/s4-tsvdx4-4800lm.{fulltrain_tr}.npy"]
+
+[jobs."s4-tsvdx4-4800lm__knn-d"]
+jobtype = "s3model"
+runner = "chain"
+env = "KN_SIM=support KN_STAT0=rtg_supp KN_STAT1=s4-tsvdx4-4800lm_diff1 KN_K=15 KN_SHR=100 KN_SCALE=3.5 KN_TAU=0 KN_USE1=1"
+inputs_from = ["rtg_supp", "s4-tsvdx4-4800lm_diff1"]
+extras = ["@train_preds"]
+
+# --- Blends (2026-12-15, user): split_1's recipe on the split_4 base (models-4.toml, 136 columns) ---
+# First level: K-fold (std CV on probe_4) gbm / mlp / fwls with the voting features (voting-4.toml, s4-vfeat1)
+# and the group-dispersion features (s4-predfeat, preds_4/vfx). Second level: fwls15k4 / fwls33k16 on the
+# base + the first-level gbm / mlp columns. No vfeat0 on split_4, so split_1's *v0 variants are left out.
+[defaults.gbmblend]
+models        = "models-4.toml"
+voting_models = "voting-4.toml"
+inputs        = ["src/bin/gbm.rs"]
+inputs_from   = ["s4-vfeat1"]
+outputs       = ["{preds}/{name}.{pr}.npy", "{preds}/{name}.{fulltrain_pr}.npy", "{preds}/{name}.out"]
+cmd = "cargo build --release --features lgbm --bin gbm && ./target/release/gbm {name} -p pipeline-4.toml -t {models} {model_sel} --voting-models {voting_models} --voting {voting} --seeds {seeds} {exclude} {extra}"
+
+[defaults.mlpblend]
+models        = "models-4.toml"
+voting_models = "voting-4.toml"
+inputs        = ["src/bin/mlp.rs"]
+inputs_from   = ["s4-vfeat1"]
+outputs       = ["{preds}/{name}.{pr}.npy", "{preds}/{name}.{fulltrain_pr}.npy", "{preds}/{name}.out"]
+cmd = "cargo build --release --features blas --bin mlp && ./target/release/mlp {name} -p pipeline-4.toml -t {models} {model_sel} --voting-models {voting_models} --voting {voting} --seeds {seeds} {exclude} {extra}"
+
+[defaults.fwlsblend]
+models        = "models-4.toml"
+voting_models = "voting-4.toml"
+inputs        = ["src/bin/fwls.rs"]
+inputs_from   = ["s4-vfeat1"]
+outputs       = ["{preds}/{name}.{pr}.npy", "{preds}/{name}.{fulltrain_pr}.npy", "{preds}/{name}.out"]
+cmd = "cargo build --release --features blas --bin fwls && ./target/release/fwls {name} -p pipeline-4.toml -t {models} {model_sel} --voting-models {voting_models} --voting {voting} --seeds {seeds} {exclude} {extra}"
+
+[jobs.s4-predfeat]
+inputs_from = ["ingest"]
+inputs = ["src/bin/predfeat.rs", "models-4.toml"]
+outputs = ["{preds}/vfx/std_all.{pr}.npy", "{preds}/vfx/std_all.{fulltrain_pr}.npy", "{preds}/vfx/range_all.{pr}.npy", "{preds}/vfx/range_all.{fulltrain_pr}.npy", "{preds}/vfx/mean_c.{pr}.npy", "{preds}/vfx/mean_c.{fulltrain_pr}.npy", "{preds}/vfx/std_tx.{pr}.npy", "{preds}/vfx/std_tx.{fulltrain_pr}.npy", "{preds}/vfx/std_rbm.{pr}.npy", "{preds}/vfx/std_rbm.{fulltrain_pr}.npy", "{preds}/vfx/std_nn.{pr}.npy", "{preds}/vfx/std_nn.{fulltrain_pr}.npy", "{preds}/vfx/std_other.{pr}.npy", "{preds}/vfx/std_other.{fulltrain_pr}.npy", "{preds}/vfx/d_tx_rbm.{pr}.npy", "{preds}/vfx/d_tx_rbm.{fulltrain_pr}.npy", "{preds}/vfx/d_tx_nn.{pr}.npy", "{preds}/vfx/d_tx_nn.{fulltrain_pr}.npy", "{preds}/vfx/d_tx_other.{pr}.npy", "{preds}/vfx/d_tx_other.{fulltrain_pr}.npy"]
+cmd = "cargo build --release --bin predfeat && ./target/release/predfeat -p pipeline-4.toml -t models-4.toml --groups tx,rbm,nn,other"
+
+[jobs.s4-gbc2k4]
+jobtype = "gbmblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["vf1_core"]
+seeds = [1]
+extra_args = ["--cv", "std", "--folds", "4"]
+
+[jobs.s4-gbc2k4o]
+jobtype = "gbmblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["vf1_core"]
+seeds = [2]
+extra_args = ["--cv", "std", "--folds", "4"]
+
+[jobs.s4-mlpr3k4]
+jobtype = "mlpblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["vf1_core"]
+seeds = [1, 2]
+extra_args = ["--cv", "std", "--folds", "4"]
+
+[jobs.s4-mlpr3vk4]
+jobtype = "mlpblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["vf1_core", "vfx9"]
+seeds = [1]
+inputs_from = ["s4-vfeat1", "s4-predfeat"]
+extra_args = ["--cv", "std", "--folds", "4"]
+
+[jobs.s4-fwlsb57k8]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["fwls57"]
+seeds = [1]
+inputs_from = ["s4-vfeat1", "s4-predfeat"]
+extra_args = ["--lambda", "3000", "--folds", "8", "--solver", "lapack"]
+
+[jobs.s4-fwls15k4]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["fwls15"]
+seeds = [1]
+inputs_from = ["s4-vfeat1", "s4-gbc2k4", "s4-gbc2k4o", "s4-mlpr3k4", "s4-mlpr3vk4"]
+extra_args = ["--lambda", "30", "--folds", "4", "--solver", "lapack", "-m", "s4-gbc2k4-s1", "-m", "s4-gbc2k4o-s2", "-m", "s4-mlpr3k4-s1", "-m", "s4-mlpr3k4-s2", "-m", "s4-mlpr3vk4-s1"]
+
+[jobs.s4-fwls33k16]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["fwls33"]
+seeds = [2]
+inputs_from = ["s4-vfeat1", "s4-predfeat", "s4-gbc2k4", "s4-gbc2k4o", "s4-mlpr3k4", "s4-mlpr3vk4"]
+extra_args = ["--lambda", "10000", "--folds", "16", "--solver", "lapack", "-m", "s4-gbc2k4-s1", "-m", "s4-gbc2k4o-s2", "-m", "s4-mlpr3k4-s1", "-m", "s4-mlpr3k4-s2", "-m", "s4-mlpr3vk4-s1"]
+
+# --- split_2 blend recipes on split_4 (2026-12-16, user): the split_2 blends a forward selection on split_2
+# kept on top of the split_4 equivalents (preds_lab/s4pilot/add_value_s2blends.txt): fwls5, fwls38k16 / k8,
+# fwls3, fwls4 and the latent blends gbc2lk4 / mlpr3lk4 / mlpr3lak4. split_2's model / voting groups are mapped
+# to split_4 names (models-4.toml fwls5 / integrated, voting-4.toml); gold + silver -> the split_4 base groups,
+# gbmblend_part1 + mlpblend_part1 -> the split_4 gbm / mlp blends.
+# Latent features: the training-set models' user / item vectors (no --final; the qual rows get the same model's).
+[jobs."s4-tx20lat"]
+inputs_from = ["ingest", "split_4"]
+inputs = ["src/bin/fit.rs"]
+outputs = ["{preds}/{name}.{pr}.npy", "{preds}/{name}.out", "{preds}/{name}.ufeat.{tr}.npy", "{preds}/{name}.ifeat.{tr}.npy"]
+cmd = "cargo build --release --bin fit && OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=1 EPOCHS=20 F=20 IFEAT=1 LR_W=0.002 NBR=25 UFEAT=1 WF=0.8 ./target/release/fit tx {name} -p pipeline-4.toml --preds {preds}"
+
+[jobs."s4-rbm50lat"]
+inputs_from = ["ingest", "split_4"]
+inputs = ["src/bin/fit.rs"]
+outputs = ["{preds}/{name}.{pr}.npy", "{preds}/{name}.out", "{preds}/{name}.ufeat.{tr}.npy"]
+cmd = "cargo build --release --bin fit && OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=8 EPOCHS=20 H=50 UFEAT=1 ./target/release/fit rbm {name} -p pipeline-4.toml --preds {preds}"
+
+[jobs.s4-predfeatlat]
+inputs_from = ["ingest", "s4-tx20lat", "s4-rbm50lat"]
+inputs = ["src/bin/predfeat.rs"]
+outputs = ["{preds}/lat/s4-tx20lat.u00.{pr}.npy", "{preds}/lat/s4-tx20lat.u00.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u01.{pr}.npy", "{preds}/lat/s4-tx20lat.u01.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u02.{pr}.npy", "{preds}/lat/s4-tx20lat.u02.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u03.{pr}.npy", "{preds}/lat/s4-tx20lat.u03.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u04.{pr}.npy", "{preds}/lat/s4-tx20lat.u04.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u05.{pr}.npy", "{preds}/lat/s4-tx20lat.u05.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u06.{pr}.npy", "{preds}/lat/s4-tx20lat.u06.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u07.{pr}.npy", "{preds}/lat/s4-tx20lat.u07.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u08.{pr}.npy", "{preds}/lat/s4-tx20lat.u08.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u09.{pr}.npy", "{preds}/lat/s4-tx20lat.u09.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u10.{pr}.npy", "{preds}/lat/s4-tx20lat.u10.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u11.{pr}.npy", "{preds}/lat/s4-tx20lat.u11.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u12.{pr}.npy", "{preds}/lat/s4-tx20lat.u12.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u13.{pr}.npy", "{preds}/lat/s4-tx20lat.u13.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u14.{pr}.npy", "{preds}/lat/s4-tx20lat.u14.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u15.{pr}.npy", "{preds}/lat/s4-tx20lat.u15.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u16.{pr}.npy", "{preds}/lat/s4-tx20lat.u16.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u17.{pr}.npy", "{preds}/lat/s4-tx20lat.u17.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u18.{pr}.npy", "{preds}/lat/s4-tx20lat.u18.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.u19.{pr}.npy", "{preds}/lat/s4-tx20lat.u19.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i00.{pr}.npy", "{preds}/lat/s4-tx20lat.i00.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i01.{pr}.npy", "{preds}/lat/s4-tx20lat.i01.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i02.{pr}.npy", "{preds}/lat/s4-tx20lat.i02.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i03.{pr}.npy", "{preds}/lat/s4-tx20lat.i03.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i04.{pr}.npy", "{preds}/lat/s4-tx20lat.i04.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i05.{pr}.npy", "{preds}/lat/s4-tx20lat.i05.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i06.{pr}.npy", "{preds}/lat/s4-tx20lat.i06.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i07.{pr}.npy", "{preds}/lat/s4-tx20lat.i07.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i08.{pr}.npy", "{preds}/lat/s4-tx20lat.i08.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i09.{pr}.npy", "{preds}/lat/s4-tx20lat.i09.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i10.{pr}.npy", "{preds}/lat/s4-tx20lat.i10.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i11.{pr}.npy", "{preds}/lat/s4-tx20lat.i11.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i12.{pr}.npy", "{preds}/lat/s4-tx20lat.i12.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i13.{pr}.npy", "{preds}/lat/s4-tx20lat.i13.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i14.{pr}.npy", "{preds}/lat/s4-tx20lat.i14.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i15.{pr}.npy", "{preds}/lat/s4-tx20lat.i15.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i16.{pr}.npy", "{preds}/lat/s4-tx20lat.i16.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i17.{pr}.npy", "{preds}/lat/s4-tx20lat.i17.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i18.{pr}.npy", "{preds}/lat/s4-tx20lat.i18.{fulltrain_pr}.npy", "{preds}/lat/s4-tx20lat.i19.{pr}.npy", "{preds}/lat/s4-tx20lat.i19.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u00.{pr}.npy", "{preds}/lat/s4-rbm50lat.u00.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u01.{pr}.npy", "{preds}/lat/s4-rbm50lat.u01.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u02.{pr}.npy", "{preds}/lat/s4-rbm50lat.u02.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u03.{pr}.npy", "{preds}/lat/s4-rbm50lat.u03.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u04.{pr}.npy", "{preds}/lat/s4-rbm50lat.u04.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u05.{pr}.npy", "{preds}/lat/s4-rbm50lat.u05.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u06.{pr}.npy", "{preds}/lat/s4-rbm50lat.u06.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u07.{pr}.npy", "{preds}/lat/s4-rbm50lat.u07.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u08.{pr}.npy", "{preds}/lat/s4-rbm50lat.u08.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u09.{pr}.npy", "{preds}/lat/s4-rbm50lat.u09.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u10.{pr}.npy", "{preds}/lat/s4-rbm50lat.u10.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u11.{pr}.npy", "{preds}/lat/s4-rbm50lat.u11.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u12.{pr}.npy", "{preds}/lat/s4-rbm50lat.u12.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u13.{pr}.npy", "{preds}/lat/s4-rbm50lat.u13.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u14.{pr}.npy", "{preds}/lat/s4-rbm50lat.u14.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u15.{pr}.npy", "{preds}/lat/s4-rbm50lat.u15.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u16.{pr}.npy", "{preds}/lat/s4-rbm50lat.u16.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u17.{pr}.npy", "{preds}/lat/s4-rbm50lat.u17.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u18.{pr}.npy", "{preds}/lat/s4-rbm50lat.u18.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u19.{pr}.npy", "{preds}/lat/s4-rbm50lat.u19.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u20.{pr}.npy", "{preds}/lat/s4-rbm50lat.u20.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u21.{pr}.npy", "{preds}/lat/s4-rbm50lat.u21.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u22.{pr}.npy", "{preds}/lat/s4-rbm50lat.u22.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u23.{pr}.npy", "{preds}/lat/s4-rbm50lat.u23.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u24.{pr}.npy", "{preds}/lat/s4-rbm50lat.u24.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u25.{pr}.npy", "{preds}/lat/s4-rbm50lat.u25.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u26.{pr}.npy", "{preds}/lat/s4-rbm50lat.u26.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u27.{pr}.npy", "{preds}/lat/s4-rbm50lat.u27.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u28.{pr}.npy", "{preds}/lat/s4-rbm50lat.u28.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u29.{pr}.npy", "{preds}/lat/s4-rbm50lat.u29.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u30.{pr}.npy", "{preds}/lat/s4-rbm50lat.u30.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u31.{pr}.npy", "{preds}/lat/s4-rbm50lat.u31.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u32.{pr}.npy", "{preds}/lat/s4-rbm50lat.u32.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u33.{pr}.npy", "{preds}/lat/s4-rbm50lat.u33.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u34.{pr}.npy", "{preds}/lat/s4-rbm50lat.u34.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u35.{pr}.npy", "{preds}/lat/s4-rbm50lat.u35.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u36.{pr}.npy", "{preds}/lat/s4-rbm50lat.u36.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u37.{pr}.npy", "{preds}/lat/s4-rbm50lat.u37.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u38.{pr}.npy", "{preds}/lat/s4-rbm50lat.u38.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u39.{pr}.npy", "{preds}/lat/s4-rbm50lat.u39.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u40.{pr}.npy", "{preds}/lat/s4-rbm50lat.u40.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u41.{pr}.npy", "{preds}/lat/s4-rbm50lat.u41.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u42.{pr}.npy", "{preds}/lat/s4-rbm50lat.u42.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u43.{pr}.npy", "{preds}/lat/s4-rbm50lat.u43.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u44.{pr}.npy", "{preds}/lat/s4-rbm50lat.u44.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u45.{pr}.npy", "{preds}/lat/s4-rbm50lat.u45.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u46.{pr}.npy", "{preds}/lat/s4-rbm50lat.u46.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u47.{pr}.npy", "{preds}/lat/s4-rbm50lat.u47.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u48.{pr}.npy", "{preds}/lat/s4-rbm50lat.u48.{fulltrain_pr}.npy", "{preds}/lat/s4-rbm50lat.u49.{pr}.npy", "{preds}/lat/s4-rbm50lat.u49.{fulltrain_pr}.npy"]
+cmd = "cargo build --release --bin predfeat && ./target/release/predfeat -p pipeline-4.toml --latent-users s4-tx20lat --latent-items s4-tx20lat && ./target/release/predfeat -p pipeline-4.toml --latent-users s4-rbm50lat"
+
+[jobs.s4-fwls5]
+jobtype = "fwlsblend"
+groups = ["fwls5"]
+voting = ["fwls5"]
+seeds = [1]
+extra_args = ["--lambda", "100", "--in-clip", "0,6"]
+
+[jobs.s4-fwls3]
+jobtype = "fwlsblend"
+groups = ["integrated"]
+voting = ["all"]
+seeds = [1]
+extra_args = ["--lambda", "50"]
+
+[jobs.s4-fwls4]
+jobtype = "fwlsblend"
+models_manual = ["vf/vf000_constant", "s4-tsvdx5-400__nlpp__knn3"]
+voting = ["all"]
+seeds = [1]
+extra_args = ["--lambda", "50"]
+
+[jobs.s4-fwls38k8]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend"]
+voting = ["fwls38"]
+seeds = [1]
+inputs_from = ["s4-vfeat1", "s4-predfeat", "s4-gbc2k4", "s4-gbc2k4o", "s4-mlpr3k4", "s4-mlpr3vk4"]
+extra_args = ["--lambda", "10000", "--folds", "8", "--solver", "lapack"]
+
+[jobs.s4-fwls38k16]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend"]
+voting = ["fwls38"]
+seeds = [2]
+inputs_from = ["s4-vfeat1", "s4-predfeat", "s4-gbc2k4", "s4-gbc2k4o", "s4-mlpr3k4", "s4-mlpr3vk4"]
+extra_args = ["--lambda", "10000", "--folds", "16", "--solver", "lapack"]
+
+[jobs.s4-gbc2lk4]
+jobtype = "gbmblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["subset1", "subset2", "subset3", "subset4", "lattx", "latrbm"]
+seeds = [1]
+inputs_from = ["s4-vfeat1", "s4-predfeatlat"]
+extra_args = ["--cv", "std", "--folds", "4"]
+
+[jobs.s4-mlpr3lk4]
+jobtype = "mlpblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["subset1", "subset2", "subset3", "subset4", "lattx"]
+seeds = [1]
+inputs_from = ["s4-vfeat1", "s4-predfeatlat"]
+extra_args = ["--cv", "std", "--folds", "4"]
+
+[jobs.s4-mlpr3lak4]
+jobtype = "mlpblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["subset1", "subset2", "subset3", "subset4", "lattx", "latrbm"]
+seeds = [1]
+inputs_from = ["s4-vfeat1", "s4-predfeatlat"]
+extra_args = ["--cv", "std", "--folds", "4"]

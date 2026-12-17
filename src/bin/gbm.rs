@@ -283,7 +283,8 @@ mod real {
         let preds = split.get("preds").expect("[split].preds missing").clone();
         let split_name = split.get("name").cloned().unwrap_or_else(|| "?".to_string());
 
-        let p = blend_config(&args.name);
+        // split_4 jobs (pipeline-4.toml) reuse the presets under an `s4-` prefix.
+        let p = blend_config(args.name.strip_prefix("s4-").unwrap_or(&args.name));
         // Models: from --groups of the models TOML, or purely from -m when no group
         // is named (manual-only skips loading the TOML entirely).
         let mut groups = if args.groups.is_empty() && !args.model_manual.is_empty() {

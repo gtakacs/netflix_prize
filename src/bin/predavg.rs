@@ -1,5 +1,5 @@
 //! The mean of several prediction columns as one column (e.g. the seed runs of a model). For every set
-//! file `NAME1.<set>.npy` in DIR (train / probe / fulltrain / qual and the split_2 / split_3 sets; not
+//! file `NAME1.<set>.npy` in DIR (train / probe / fulltrain / qual and the split_2 / 3 / 4 sets; not
 //! the ifeat / ufeat artifacts or the epoch snapshots) that every NAME has, writes `OUT.<set>.npy`:
 //! the mean computed in f64, stored as f32.
 //!
@@ -16,7 +16,7 @@ fn main() {
     }
     let (dir, out, names) = (&args[0], &args[1], &args[2..]);
     let mut n_sets = 0;
-    for set in ["train", "probe", "fulltrain", "qual", "train_2", "probe_2", "train_3", "probe_3"] {
+    for set in ["train", "probe", "fulltrain", "qual", "train_2", "probe_2", "train_3", "probe_3", "train_4", "probe_4"] {
         let paths: Vec<String> = names.iter().map(|n| format!("{dir}/{n}.{set}.npy")).collect();
         if !paths.iter().all(|p| std::path::Path::new(p).exists()) { continue; }
         let mut acc: Option<Array1<f64>> = None;
