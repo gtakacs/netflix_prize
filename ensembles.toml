@@ -9,6 +9,9 @@
 # silently drifted. `--update-expected` writes the numbers below back after a
 # deliberate change to the groups.
 
+# Retired on 2026-12-17 with split_2 (pipeline-2.toml, preds_2/; split_4 replaced it in cross1): s2
+# (split_2 only, fitted on probe_2, quiz 0.858021).
+
 # Retired on 2026-11-20 with the old split (pipeline-old.toml and its preds_old/ columns, superseded
 # by the reproducible split_1): cross (old + new = split_2, quiz 0.856716), cross3 (old + new + split_3, the
 # headline number 2026-10-28 .. 2026-11-20, quiz 0.855883) and old (old split only, quiz 0.858160).
@@ -65,29 +68,6 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 "4/*" = { quiz = 0.857026 }
 "3/*" = { quiz = 0.856848 }
 ensemble = { quiz = 0.855282 }
-
-# Single split, fitted on the probe labels: the cheap bench a new column is
-# measured on. It needs only the probe_2 predictions, so an experiment can be
-# judged before it has run its fulltrain -> qual phase.
-[[ensemble]]
-name        = "s2"
-description = "split_2 only, fitted on probe_2"
-lambda      = 1000
-tolerance   = 1e-5
-
-[[ensemble.source]]
-split  = "2"
-groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
-
-[ensemble.expected]
-tx = { probe = 0.863909, quiz = 0.865091 }
-rbm = { probe = 0.869304, quiz = 0.870733 }
-nn = { probe = 0.873266, quiz = 0.876034 }
-other = { probe = 0.875514, quiz = 0.877672 }
-gbmblend = { probe = 0.858145, quiz = 0.860066 }
-mlpblend = { probe = 0.857265, quiz = 0.859063 }
-fwlsblend = { probe = 0.856522, quiz = 0.858113 }
-ensemble = { probe = 0.856167, quiz = 0.858021 }
 
 # Split_4 only, fitted on the probe_4 labels (2026-12-17): split_4's 136 base columns, its first-level blends
 # (split_1's recipe + split_2's fwls / latent recipes) and the 2 stacked blends.

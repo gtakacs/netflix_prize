@@ -30,11 +30,11 @@ const IN_CLIP_MAX: f64 = 6.0;
 const OUT_CLIP_MIN: f64 = 1.05;
 const OUT_CLIP_MAX: f64 = 4.95;
 const PIPELINE_1: &str = "pipeline-1.toml";
-const PIPELINE_2: &str = "pipeline-2.toml";
+const PIPELINE_4: &str = "pipeline-4.toml";
 const MODELS_1: &str = "models-1.toml";
-const MODELS_2: &str = "models-2.toml";
+const MODELS_4: &str = "models-4.toml";
 const VOTING_1: &str = "voting-1.toml";
-const VOTING_2: &str = "voting-2.toml";
+const VOTING_4: &str = "voting-4.toml";
 
 // Row-block for the Gram / eval streaming passes, and column-panel width for the
 // blocked outer product (bounds the transient f64 working set).
@@ -116,7 +116,7 @@ enum SelectMode {
 
 struct Args {
     pipeline: String,
-    split_hint: &'static str, // "1"/"2"/"?" — picks default model/voting TOMLs
+    split_hint: &'static str, // "1"/"4"/"?" — picks default model/voting TOMLs
     models_toml: Option<String>,
     model_groups: Vec<String>,
     model_manual: Vec<String>,
@@ -253,7 +253,7 @@ fn parse_args() -> Args {
             "-h" | "--help" => { print_help(); std::process::exit(0); }
             "-p" | "--pipeline" => {
                 a.pipeline = need(&argv, i);
-                a.split_hint = if a.pipeline == PIPELINE_2 { "2" } else if a.pipeline == PIPELINE_1 { "1" } else { "?" };
+                a.split_hint = if a.pipeline == PIPELINE_4 { "4" } else if a.pipeline == PIPELINE_1 { "1" } else { "?" };
                 i += 2;
             }
             "-t" | "--models" => { a.models_toml = Some(need(&argv, i)); i += 2; }
@@ -325,7 +325,7 @@ struct UCol {
 fn build_union(args: &Args) -> (Vec<UCol>, usize) {
     // Models: clip flag honours the '>' no-clip prefix via flatten_groups.
     let models_toml = args.models_toml.clone().unwrap_or_else(|| match args.split_hint {
-        "2" => MODELS_2.to_string(),
+        "4" => MODELS_4.to_string(),
         _ => MODELS_1.to_string(),
     });
     let mut mgroups = select_groups(&load_models_toml(&models_toml), &args.model_groups);
@@ -336,7 +336,7 @@ fn build_union(args: &Args) -> (Vec<UCol>, usize) {
 
     // Features: unclipped context columns (predictors usable here too).
     let features_toml = args.features_toml.clone().unwrap_or_else(|| match args.split_hint {
-        "2" => VOTING_2.to_string(),
+        "4" => VOTING_4.to_string(),
         _ => VOTING_1.to_string(),
     });
     let mut fnames = resolve_voting(&features_toml, &args.feature_groups);

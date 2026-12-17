@@ -73,7 +73,7 @@ cargo build --release --bin preds
 ```
 
 `--ensemble NAME` fetches exactly the columns a stored blend of `ensembles.toml`
-reads (the qual side; a single-split blend such as `s2` also its probe side);
+reads (the qual side; a single-split blend such as `s4` also its probe side);
 the full pull adds the probe-set predictions of every split, which is what
 measuring a new column needs.
 
@@ -111,7 +111,8 @@ which are fitted on their probe set and report a probe number too.
 split_4 replaced split_2 (`pipeline-2.toml`, called the new split until 2026-11-20) in
 `cross1` on 2026-12-17: it has split_2's ratings, but its train set is sorted by date within
 each user (split_2's was not), and every one of its columns is a pipeline job (a few of
-split_2's had none). The `s2` blend still runs on split_2's columns.
+split_2's had none). split_2's manifest, models TOMLs and `src/bin/*-2.rs` binaries left the
+repo the same day (they are in the git history).
 
 The original split of the project (`pipeline-old.toml`, `preds_old/`) was retired on
 2026-11-20: split_1 has the same train / probe sets, is stronger, and unlike the old
@@ -122,7 +123,7 @@ split every one of its columns is a reproducible pipeline job.
 The same command, with the column added:
 
 ```
-./target/release/ridge --ensemble s2 -m preds_lab/lab-foo
+./target/release/ridge --ensemble s4 -m preds_lab/lab-foo
 ```
 
 It fits the reference and the reference-plus-your-column from one shared Gram
@@ -194,9 +195,6 @@ The pipeline is described declaratively in a TOML manifest. Each job has a
 train/probe split:
 
 - `pipeline-1.toml` — `data/{train,probe,fulltrain,qual}` → `preds_1/`
-- `pipeline-2.toml` — `data/{train_2,probe_2,fulltrain,qual}` → `preds_2/`.
-  Many of its jobs have a dedicated binary at `src/bin/<name>-2.rs` with
-  hardcoded config.
 - `pipeline-3.toml` — `data/{train_3,probe_3,fulltrain,qual}` → `preds_3/`
 - `pipeline-4.toml` — `data/{train_4,probe_4,fulltrain,qual}` → `preds_4/`. split_2's
   ratings with a (user, date, item) sorted train; its jobs (`s4-` names) run split_2's
@@ -228,7 +226,7 @@ the file, and dropping the experiment is one `rm`.
 ```
 cp src/bin/lab-example.rs src/bin/lab-foo.rs
 cargo run --release --bin lab-foo -- --smoke   # seconds: does it run?
-cargo run --release --bin lab-foo              # full train_2 -> probe_2
+cargo run --release --bin lab-foo              # full train_4 -> probe_4
 ```
 
 See [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) for the whole loop, including how

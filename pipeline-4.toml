@@ -11,9 +11,9 @@
 # (ItemItemConfig = today's KnnConfig). Jobs run through the `fit` dispatcher, which takes the split
 # from this manifest.
 #
-# Not yet a job here: the rbmx2-500 base (src/bin/rbmx2-2.rs runs on SPLIT_2 only). Its train_4 side
-# comes from the split_4 sandbox run (preds_lab/s4pilot/root, data/train_2 -> data/train_4), copied as
-# preds_4/s4-rbmx2-500.{train_4,probe_4}.npy; the fulltrain side (needed by --final) is still missing.
+# split_4 replaced split_2 in cross1 on 2026-12-17, and split_2's manifest, models / voting TOMLs and
+# binaries (src/bin/*-2.rs, which the comments below cite as the source of each recipe) left the repo the
+# same day; they are in the git history before that commit.
 
 [split]
 name         = "4"

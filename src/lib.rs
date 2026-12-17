@@ -953,7 +953,6 @@ pub fn fit<M: Regressor + Sync>(
 // ---------------------------------------------------------------------------
 
 /// Train/probe/qual split convention. Constants:
-/// - `SPLIT_2` = train_2 → probe_2, fulltrain → qual, preds_dir = "preds_2"
 /// - `SPLIT_3` = train_3 → probe_3, fulltrain → qual, preds_dir = "preds_3"
 #[derive(Debug, Clone, Copy)]
 pub struct Split {
@@ -964,13 +963,6 @@ pub struct Split {
     pub preds_dir: &'static str,
     pub sim_dir: &'static str,
 }
-
-pub const SPLIT_2: Split = Split {
-    tr: "train_2", pr: "probe_2",
-    fulltrain_tr: "fulltrain", fulltrain_pr: "qual",
-    preds_dir: "preds_2",
-    sim_dir: "sim",
-};
 
 pub const SPLIT_3: Split = Split {
     tr: "train_3", pr: "probe_3",
@@ -1028,7 +1020,7 @@ pub struct Fit2Opts {
 }
 
 /// Call `fit2_inner` with named optional parameters.
-/// Usage: `fit2!(Model, cfg, "rtg", "name", SPLIT_2, save_subscores: true)`
+/// Usage: `fit2!(Model, cfg, "rtg", "name", SPLIT_3, save_subscores: true)`
 #[macro_export]
 macro_rules! fit2 {
     ($M:ty, $cfg:expr, $target:expr, $model_name:expr, $split:expr $(, $key:ident : $val:expr)* $(,)?) => {
@@ -1433,7 +1425,7 @@ pub struct Fit3Opts {
 }
 
 /// Call `fit3_inner` with named optional parameters.
-/// Usage: `fit3!(Model, cfg, "rtg", "name", SPLIT_2, keep_train_preds: true)`
+/// Usage: `fit3!(Model, cfg, "rtg", "name", SPLIT_3, keep_train_preds: true)`
 #[macro_export]
 macro_rules! fit3 {
     ($M:ty, $cfg:expr, $target:expr, $model_name:expr, $split:expr $(, $key:ident : $val:expr)* $(,)?) => {

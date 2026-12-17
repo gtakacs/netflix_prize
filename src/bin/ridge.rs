@@ -34,8 +34,6 @@ const QUIZ_IN_CLIP_MAX: f64 = 5.0;
 const ROW_BLOCK: usize = 100_000;
 const CV_SEED: u64 = 42;
 const PIPELINE_1: &str = "pipeline-1.toml";
-const PIPELINE_2: &str = "pipeline-2.toml";
-const MODELS_2: &str = "models-2.toml";
 const PIPELINE_3: &str = "pipeline-3.toml";
 const MODELS_3: &str = "models-3.toml";
 const PIPELINE_4: &str = "pipeline-4.toml";
@@ -120,7 +118,7 @@ impl NpyF32Reader {
 /// and group/manual/exclude selection to pull from it. Single-split runs have
 /// exactly one source; `--from` builds one per split for cross-split blending.
 struct Source {
-    label: String,               // "1" / "2" / "3" (split name, for reporting)
+    label: String,               // "1" / "3" / "4" (split name, for reporting)
     pipeline: String,            // pipeline-<split>.toml
     models_toml: Option<String>, // None → default models-<label>.toml (cross-split) or manual-only (legacy)
     models_manual: Vec<String>,
@@ -202,7 +200,7 @@ fn print_help() {
     println!("    --raw-probes             opt out of both: keep '>' columns and probe them raw");
     println!();
     println!("  Cross-split quiz blending (combine qual.npy predictors from several splits):");
-    println!("    --from SPLIT             open a source scope for SPLIT (1|2|3|4); the models");
+    println!("    --from SPLIT             open a source scope for SPLIT (1|3|4); the models");
     println!("                             flags -t/-g/-m/-x after it apply to that source.");
     println!("                             -t defaults to models-<split>.toml. Repeat --from to");
     println!("                             mix splits. Implies --quiz-blend; the Gram is built");
@@ -296,10 +294,9 @@ fn parse_args() -> Args {
                 let s = need(&argv, i);
                 let pipeline = match s.as_str() {
                     "1" => PIPELINE_1,
-                    "2" => PIPELINE_2,
                     "3" => PIPELINE_3,
                     "4" => PIPELINE_4,
-                    _ => { eprintln!("error: --from expects '1', '2', '3' or '4' (got '{}')", s); std::process::exit(2); }
+                    _ => { eprintln!("error: --from expects '1', '3' or '4' (got '{}')", s); std::process::exit(2); }
                 };
                 if legacy_touched {
                     eprintln!("error: cannot mix top-level model/split flags with --from");
@@ -757,7 +754,6 @@ fn build_registry(
         let models_toml: Option<String> = src.models_toml.clone().or_else(|| {
             if args.cross_split {
                 Some(match src.label.as_str() {
-                    "2" => MODELS_2.to_string(),
                     "3" => MODELS_3.to_string(),
                     l => format!("models-{l}.toml"),
                 })
@@ -1764,7 +1760,6 @@ fn main() -> ExitCode {
         println!("Mode:      cross-split quiz blend ({} sources)", args.sources.len());
         for src in &args.sources {
             let mt = src.models_toml.clone().unwrap_or_else(|| match src.label.as_str() {
-                "2" => MODELS_2.to_string(),
                 "3" => MODELS_3.to_string(),
                 l => format!("models-{l}.toml"),
             });

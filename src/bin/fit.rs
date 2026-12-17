@@ -1116,8 +1116,8 @@ fn rbmx_legacy(args: &netflix_prize::lab::LabArgs, split: netflix_prize::Split) 
 // ============================================================================
 // split_4: split_2's models
 // ============================================================================
-// What split_2's columns (pipeline-4.toml, `s4-` names; split_2's binaries src/bin/*-2.rs run on
-// SPLIT_2 only) need beyond the shared runners.
+// What split_2's columns (pipeline-4.toml, `s4-` names; split_2's own binaries src/bin/*-2.rs ran on
+// split_2 only and left the repo on 2026-12-17) need beyond the shared runners.
 
 // ----------------------------------------------------------------------------
 // paropt
