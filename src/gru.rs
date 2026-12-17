@@ -13,6 +13,18 @@
 // own weights and size NHID_D (default NHID), its input vectors y_j dim NEMB_D (default NEMB);
 // P [F, NHID_D] is initialised like O, v_b = 0.
 //
+// CE=1 (default 0): the cross-entropy rating head of Pila's lab-grustce / lab-gru2ce instead of the
+// squared error on r̂: a softmax over the K = 5 ratings,
+//   logit_k = c_k + b_{u,k} + b_{i,k} + w_{b,k} · h_{t-1} + v_{b,k} · g_d + q_{i,k} · (p_u + O h_{t-1} + P g_d)
+// per class q_{i,k}, b_{i,k}, b_{u,k}, w_{b,k}, v_{b,k} (inits as q_i, b_i, b_u, w_b, v_b); c_k = ln(class
+// frequency in the training set), fixed, in place of μ; p_u, O, P, both GRUs, e_i, e_r, y are shared.
+// Loss -ln softmax(logit)_r; g_k = p_k - [k == r] takes the place of the error e everywhere (same lrs,
+// regs, ERR_CLIP on each g_k): e q_i -> Σ_k g_k q_{i,k}. The column is the expectation Σ_k k p_k. One
+// head for both: the per-class arrays are [·, K, ·] with K = 1 the squared model (bit-identical to the
+// model without the knob). Needs --target rtg. CLASS_COLS=1 (CE only) also writes the column's
+// P(r=1)..P(r=4) as <name>-p1..p4.<ds>.npy, each 1 + 4 p_k (in [1, 5], so the blenders' input clip
+// keeps them), on both phases. SUBSCORES=1 is rejected with CE=1 (the logits do not add up to the column).
+//
 // Training (Pila's batched path): B = BATCH lanes of user streams, truncated BPTT over CHUNK ratings,
 // GEMMs over the lanes; shared weights (GRUs, O, P, w_b, v_b) updated once per chunk with elementwise
 // clip CLIP*B, item parameters after every step, p_u / b_u once per (user, chunk) segment. Day part:
@@ -46,13 +58,16 @@
 //   DIR/NAME_epochs/eNN.<probe_3|qual>.npy (phase 2 then predicts after every epoch, about +300 s
 //   per epoch at H=100), so curves and per-epoch blends need no rerun (ridge -m DIR/NAME_epochs/eNN).
 //   Output only: the columns and the training are unchanged.
+//   SUBSCORES=1 (default 0): also write the written column's three parts, <name>-bias (μ + b_u + b_i),
+//   <name>-mf (q_i · p_u) and <name>-gru (w_b·h + v_b·g + q_i·(O h + P g), the GRUs' correction), on
+//   both phases; they sum to the column. Output only, as SAVE_EPOCHS.
 // * PAR_PHASES=1 (needs EPOCHS) runs both phases at once, RAYON_NUM_THREADS threads each.
 // * Fixed-size blocks in the state pass, so the states do not depend on the thread count either.
 // * Knobs: the caller's environment, then (lab-gru only) the job preset, then the default.
 //
 //   RAYON_NUM_THREADS=4 PAR_PHASES=1 EPOCHS=40 ... ./target/release/fit gru s3-gru100 -p pipeline-3.toml --final
 //   GRADCHECK=1 ./target/release/fit gru s3-gc --smoke -p pipeline-3.toml
-//   (finite-difference check of all shared weights and of y on one batched round)
+//   (finite-difference check of all shared weights and of y on one batched round; of the CE loss with CE=1)
 //
 // Other knobs as in Pila's lab-gru2: NFEAT NHID NEMB CHUNK BATCH BSORT SEED LR_* REG_* SIGMA_*
 // LR_DECAY W_DECAY CLIP CLIP_NORM BCLIP_SCALE OPT_ADAM ERR_CLIP MAXNORM AVG_START AVG_EMA DAY_SORT
@@ -110,6 +125,10 @@ static FIRST_BAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 fn nrm2(v: &[f32]) -> f32 { v.iter().map(|x| x * x).sum::<f32>().sqrt() }
 /// (name, preds dir) of the qual set, loaded as implicit feedback by phase 1.
 static QUAL: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+/// CE: running training cross-entropy (micro-nats) and row count, per phase (lab-gru2ce).
+static CE_SUM: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static CE_CNT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+const NC: usize = 5; // CE classes (ratings 1..5); the head has K = n_class <= NC outputs
 
 const NONE: usize = usize::MAX;
 /// Users per block of the state pass.
@@ -148,6 +167,7 @@ pub struct GruConfig {
     n_work: usize,    // >0: SYNC path with this many workers, 0: hogwild
     n_sub: usize,     // SYNC: user blocks per worker, trained one after the other
     merge_pow: f32,   // SYNC: the summed change of an element is divided by k^merge_pow, k = workers that changed it (0 = sum, 1 = mean)
+    n_class: usize,   // K outputs: 1 = squared error on r̂, NC = CE=1 softmax over the ratings
 }
 
 /// One (user, day): training ratings tr[ts..te] (contiguous, tr is (user, date)-sorted) and the
@@ -162,9 +182,9 @@ struct GruModel {
     cfg: GruConfig,
     dx: usize,
     ddx: usize,
-    gbias: f32,
-    bu: Vec<f32>, bi: Vec<f32>,
-    pu: Vec<f32>, qi: Vec<f32>,
+    ck: [f32; NC],   // c_k: μ (K = 1) or ln class frequency (CE), fixed
+    bu: Vec<f32>, bi: Vec<f32>, // [U, K], [I, K]: b_{u,k}, b_{i,k}
+    pu: Vec<f32>, qi: Vec<f32>, // [U, F], [I, K, F]: p_u, q_{i,k}
     ei: Vec<f32>, er: Vec<f32>,
     y: Vec<f32>,
     w: Vec<f32>, // [rating part (lay) | day part (dl)]
@@ -186,7 +206,7 @@ struct GruModel {
 }
 
 /// Offsets of the rating-GRU weight blocks inside `GruModel::w`. wz|wr|wh form one
-/// [3H, Dx] matrix, uz|ur|uh one [3H, H] matrix and bz|br|bh one [3H] vector.
+/// [3H, Dx] matrix, uz|ur|uh one [3H, H] matrix and bz|br|bh one [3H] vector; w_{b,k} [K, H].
 #[derive(Clone, Copy, Debug)]
 struct WLayout {
     wz: usize, wr: usize, wh: usize,
@@ -198,19 +218,19 @@ struct WLayout {
 }
 
 impl WLayout {
-    fn new(h: usize, dx: usize, f: usize) -> Self {
+    fn new(h: usize, dx: usize, f: usize, kc: usize) -> Self {
         let mut p = 0;
         let mut take = |n: usize| { let s = p; p += n; s };
         let wz = take(h * dx); let wr = take(h * dx); let wh = take(h * dx);
         let uz = take(h * h); let ur = take(h * h); let uh = take(h * h);
         let bz = take(h); let br = take(h); let bh = take(h);
-        let o = take(f * h); let ob = take(h);
+        let o = take(f * h); let ob = take(kc * h);
         Self { wz, wr, wh, uz, ur, uh, bz, br, bh, o, ob, len: p }
     }
 }
 
 /// Offsets of the day-GRU blocks inside `GruModel::w` (after the rating part): GRU weights as in
-/// WLayout ([Hd, Dxd] / [Hd, Hd] / [Hd]), P [F, Hd], v_b [Hd].
+/// WLayout ([Hd, Dxd] / [Hd, Hd] / [Hd]), P [F, Hd], v_{b,k} [K, Hd].
 #[derive(Clone, Copy, Debug)]
 struct DLayout {
     wz: usize, wr: usize, wh: usize,
@@ -222,18 +242,39 @@ struct DLayout {
 }
 
 impl DLayout {
-    fn new(base: usize, h: usize, dx: usize, f: usize) -> Self {
+    fn new(base: usize, h: usize, dx: usize, f: usize, kc: usize) -> Self {
         let mut p = base;
         let mut take = |n: usize| { let s = p; p += n; s };
         let wz = take(h * dx); let wr = take(h * dx); let wh = take(h * dx);
         let uz = take(h * h); let ur = take(h * h); let uh = take(h * h);
         let bz = take(h); let br = take(h); let bh = take(h);
-        let pp = take(f * h); let vb = take(h);
+        let pp = take(f * h); let vb = take(kc * h);
         Self { wz, wr, wh, uz, ur, uh, bz, br, bh, p: pp, vb, end: p }
     }
 }
 
 #[inline] fn sigm(x: f32) -> f32 { 1.0 / (1.0 + (-x).exp()) }
+
+/// lab-gru2ce's softmax over the 5 classes.
+fn softmax5(z: [f32; NC]) -> [f32; NC] {
+    let m = z.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+    let mut p = [0.0f32; NC];
+    let mut s = 0.0f32;
+    for c in 0..NC { p[c] = (z[c] - m).exp(); s += p[c]; }
+    for c in 0..NC { p[c] /= s; }
+    p
+}
+
+/// lab-gru2ce's CE loss: -ln softmax(z)_c (log-sum-exp form).
+#[inline]
+fn ce_loss(z: &[f32; NC], c: usize) -> f64 {
+    let m = z.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b as f64));
+    let lse = m + z.iter().map(|&v| (v as f64 - m).exp()).sum::<f64>().ln();
+    lse - z[c] as f64
+}
+
+/// The class of a rating (0..5).
+#[inline] fn rclass(r: i8) -> usize { (r as usize).clamp(1, 5) - 1 }
 
 #[inline]
 fn gap_feat(day: i16, prev: Option<i16>) -> f32 {
@@ -316,8 +357,8 @@ struct Bws {
     x: Vec<f32>,                   // [R, Dx]
     gx: Vec<f32>,                  // [R, 3H] pre-activations
     hin: Vec<f32>, z: Vec<f32>, r: Vec<f32>, n: Vec<f32>, rh: Vec<f32>, // [R, H]
-    p: Vec<f32>, eq: Vec<f32>,     // [R, F]: p_u + O h + P g, e * q_i
-    e: Vec<f32>,                   // [R]
+    p: Vec<f32>, eq: Vec<f32>,     // [R, F]: p_u + O h + P g, Σ_k e_k q_{i,k}
+    e: Vec<f32>,                   // [R, K]: e (K = 1), CE g_k = dL/dlogit_k
     da: Vec<f32>,                  // [R, 3H] gate pre-activation grads (z | r | n)
     dh: Vec<f32>, dhn: Vec<f32>, drh: Vec<f32>, // [nb, H]
     dxv: Vec<f32>,                 // [nb, Dx]
@@ -325,7 +366,7 @@ struct Bws {
     // day part
     slots: Vec<USlot>, free: Vec<usize>, lane_slot: Vec<usize>, finishing: Vec<usize>,
     rslot: Vec<usize>, rday: Vec<usize>, rgrp: Vec<usize>, // [R]: slot, local day, (slot, day) group of the row
-    gkey: Vec<(usize, usize)>, gse: Vec<f32>, // [ng]: (slot, day) of a group, Σ e over its rows
+    gkey: Vec<(usize, usize)>, gse: Vec<f32>, // [ng]: (slot, day) of a group; [ng, K]: Σ e_k over its rows
     g: Vec<f32>, dgr: Vec<f32>,          // [ng, Hd]: g of the group's day, dL/dg from the group
     pg: Vec<f32>, geq: Vec<f32>,         // [ng, F]: P g, Σ e q_i
     dsc: DScr,                           // dsc.ty: the y rows updated this round (SYNC merge)
@@ -335,7 +376,7 @@ struct Bws {
 impl Bws {
     fn new(cfg: &GruConfig, dx: usize, wlen: usize, nb: usize) -> Self {
         let (k, h, f) = (cfg.chunk, cfg.n_hidden, cfg.n_feat);
-        let (hd, ddx) = (cfg.n_hid_d, cfg.n_emb_d + 1);
+        let (hd, ddx, kc) = (cfg.n_hid_d, cfg.n_emb_d + 1, cfg.n_class);
         let rr = k * nb;
         Self {
             nb, k,
@@ -344,14 +385,14 @@ impl Bws {
             rt: vec![NONE; rr], ru: vec![NONE; rr], reset: vec![false; rr],
             x: vec![0.0; rr * dx], gx: vec![0.0; rr * 3 * h],
             hin: vec![0.0; rr * h], z: vec![0.0; rr * h], r: vec![0.0; rr * h], n: vec![0.0; rr * h], rh: vec![0.0; rr * h],
-            p: vec![0.0; rr * f], eq: vec![0.0; rr * f], e: vec![0.0; rr],
+            p: vec![0.0; rr * f], eq: vec![0.0; rr * f], e: vec![0.0; rr * kc],
             da: vec![0.0; rr * 3 * h],
             dh: vec![0.0; nb * h], dhn: vec![0.0; nb * h], drh: vec![0.0; nb * h],
             dxv: vec![0.0; nb * dx],
             dw: vec![0.0; wlen], dpu: vec![0.0; f],
             slots: Vec::new(), free: Vec::new(), lane_slot: vec![NONE; nb], finishing: Vec::new(),
             rslot: vec![NONE; rr], rday: vec![0; rr], rgrp: vec![NONE; rr],
-            gkey: vec![(NONE, NONE); rr], gse: vec![0.0; rr],
+            gkey: vec![(NONE, NONE); rr], gse: vec![0.0; rr * kc],
             g: vec![0.0; rr * hd], dgr: vec![0.0; rr * hd],
             pg: vec![0.0; rr * f], geq: vec![0.0; rr * f],
             dsc: DScr { dh: vec![0.0; hd], dhn: vec![0.0; hd], tmp: vec![0.0; hd], rh: vec![0.0; hd], dxv: vec![0.0; ddx], ty: Vec::new() },
@@ -494,28 +535,72 @@ impl GruModel {
         norm
     }
 
+    /// The K head outputs (r̂, or the CE logits) for rating state h and day state g (None: no day
+    /// part); entries K.. are 0. Prediction path (the training rows use `head_p`).
     #[inline]
-    fn out(&self, u: usize, i: usize, h: &[f32]) -> f32 {
-        let (f, hd, l) = (self.cfg.n_feat, self.cfg.n_hidden, self.lay);
-        let mut s = self.gbias + self.bu[u] + self.bi[i] + dot(&self.w[l.ob..l.ob + hd], h);
+    fn head(&self, u: usize, i: usize, h: &[f32], g: Option<&[f32]>) -> [f32; NC] {
+        let (kc, f, hd, hdd, l, dl) = (self.cfg.n_class, self.cfg.n_feat, self.cfg.n_hidden, self.cfg.n_hid_d, self.lay, self.dl);
+        let mut s = [0.0f32; NC];
+        for c in 0..kc {
+            let wb = l.ob + c * hd;
+            s[c] = self.ck[c] + self.bu[u * kc + c] + self.bi[i * kc + c] + dot(&self.w[wb..wb + hd], h);
+            if let Some(g) = g { let vb = dl.vb + c * hdd; s[c] += dot(&self.w[vb..vb + hdd], g); }
+        }
         for k in 0..f {
-            let pk = self.pu[u * f + k] + dot(&self.w[l.o + k * hd..l.o + (k + 1) * hd], h);
-            s += self.qi[i * f + k] * pk;
+            let mut pk = self.pu[u * f + k] + dot(&self.w[l.o + k * hd..l.o + (k + 1) * hd], h);
+            if let Some(g) = g { pk += dot(&self.w[dl.p + k * hdd..dl.p + (k + 1) * hdd], g); }
+            for c in 0..kc { s[c] += self.qi[(i * kc + c) * f + k] * pk; }
         }
         s
     }
 
-    /// Prediction with both states (rating state h, day state g).
+    /// The K head outputs of a training row, given pk = p_u + O h + P g.
     #[inline]
-    fn out2(&self, u: usize, i: usize, h: &[f32], g: &[f32]) -> f32 {
-        let (f, hd, hdd, l, dl) = (self.cfg.n_feat, self.cfg.n_hidden, self.cfg.n_hid_d, self.lay, self.dl);
-        let mut s = self.gbias + self.bu[u] + self.bi[i] + dot(&self.w[l.ob..l.ob + hd], h) + dot(&self.w[dl.vb..dl.vb + hdd], g);
-        for k in 0..f {
-            let pk = self.pu[u * f + k] + dot(&self.w[l.o + k * hd..l.o + (k + 1) * hd], h)
-                + dot(&self.w[dl.p + k * hdd..dl.p + (k + 1) * hdd], g);
-            s += self.qi[i * f + k] * pk;
+    fn head_p(&self, u: usize, i: usize, h: &[f32], g: Option<&[f32]>, pk: &[f32]) -> [f32; NC] {
+        let (kc, f, hd, hdd, l, dl) = (self.cfg.n_class, self.cfg.n_feat, self.cfg.n_hidden, self.cfg.n_hid_d, self.lay, self.dl);
+        let mut s = [0.0f32; NC];
+        for c in 0..kc {
+            let (wb, qr) = (l.ob + c * hd, (i * kc + c) * f);
+            s[c] = self.ck[c] + self.bu[u * kc + c] + self.bi[i * kc + c] + dot(&self.w[wb..wb + hd], h) + dot(&self.qi[qr..qr + f], pk);
+            if let Some(g) = g { let vb = dl.vb + c * hdd; s[c] += dot(&self.w[vb..vb + hdd], g); }
         }
         s
+    }
+
+    /// The head outputs for (u, i, day) from the prediction states (zero state if none).
+    fn head_at(&self, u: usize, i: usize, day: i32) -> [f32; NC] {
+        let zero = [0.0f32; MAX_H];
+        let h = self.state_for(u, day).unwrap_or(&zero[..self.cfg.n_hidden]);
+        let g = self.has_day().then(|| self.dstate_for(u, day).unwrap_or(&zero[..self.cfg.n_hid_d]));
+        self.head(u, i, h, g)
+    }
+
+    /// CE: per-row P(r=1)..P(r=4) of `ds`, each stored as 1 + 4 p_k (in [1, 5], so the blend tools'
+    /// [1, 5] input clip keeps them intact); lab-gru2ce's class_cols.
+    fn class_cols(&self, ds: &Dataset) -> Vec<ndarray::Array1<f32>> {
+        let probs: Vec<[f32; NC]> = (0..ds.n_ratings).into_par_iter().map(|j| {
+            softmax5(self.head_at(ds.user_idxs[j] as usize, ds.item_idxs[j] as usize, ds.dates[j] as i32))
+        }).collect();
+        (0..NC - 1).map(|k| ndarray::Array1::from_iter(probs.iter().map(|p| 1.0 + 4.0 * p[k]))).collect()
+    }
+
+    /// The prediction split into its three parts (SUBSCORES=1): bias = μ + b_u + b_i, mf = q_i · p_u,
+    /// gru = w_b · h + v_b · g + q_i · (O h + P g), the GRUs' whole correction; they sum to `head`
+    /// up to float rounding. K = 1 only.
+    fn parts(&self, u: usize, i: usize, h: &[f32], g: Option<&[f32]>) -> [f32; 3] {
+        let (f, hd, hdd, l, dl) = (self.cfg.n_feat, self.cfg.n_hidden, self.cfg.n_hid_d, self.lay, self.dl);
+        let bias = self.ck[0] + self.bu[u] + self.bi[i];
+        let mut gru = dot(&self.w[l.ob..l.ob + hd], h);
+        if let Some(g) = g { gru += dot(&self.w[dl.vb..dl.vb + hdd], g); }
+        let mut mf = 0.0f32;
+        for k in 0..f {
+            let q = self.qi[i * f + k];
+            mf += q * self.pu[u * f + k];
+            let mut c = dot(&self.w[l.o + k * hd..l.o + (k + 1) * hd], h);
+            if let Some(g) = g { c += dot(&self.w[dl.p + k * hdd..dl.p + (k + 1) * hdd], g); }
+            gru += q * c;
+        }
+        [bias, mf, gru]
     }
 
     /// Ratings of one user in date order; within a day shuffled, or with DAY_SORT=1 sorted by movie id.
@@ -567,17 +652,20 @@ impl GruModel {
         }
     }
 
-    /// q_i max-norm, b_i, and the input embeddings from dL/dx (`dxv`).
+    /// q_{i,k} max-norm, b_{i,k} with the row's e_k (lab-gru2ce's item_updates_ce), and the input
+    /// embeddings from dL/dx (`dxv`).
     #[inline]
-    fn item_updates(&mut self, i: usize, ri: usize, e: f32, dxv: &[f32]) {
+    fn item_updates(&mut self, i: usize, ri: usize, e: &[f32], dxv: &[f32]) {
         let cfg = self.cfg;
-        let (f, d, lrs) = (cfg.n_feat, cfg.n_emb, self.epoch_lr);
+        let (f, d, lrs, kc) = (cfg.n_feat, cfg.n_emb, self.epoch_lr, cfg.n_class);
         if cfg.maxnorm > 0.0 {
-            let row = &mut self.qi[i * f..(i + 1) * f];
-            let n2: f32 = row.iter().map(|x| x * x).sum::<f32>().sqrt();
-            if n2 > cfg.maxnorm { let sc = cfg.maxnorm / n2; row.iter_mut().for_each(|x| *x *= sc); }
+            for k in 0..kc {
+                let row = &mut self.qi[(i * kc + k) * f..(i * kc + k + 1) * f];
+                let n2: f32 = row.iter().map(|x| x * x).sum::<f32>().sqrt();
+                if n2 > cfg.maxnorm { let sc = cfg.maxnorm / n2; row.iter_mut().for_each(|x| *x *= sc); }
+            }
         }
-        self.bi[i] -= lrs * cfg.lr_ib * e;
+        for k in 0..kc { self.bi[i * kc + k] -= lrs * cfg.lr_ib * e[k]; }
         for c in 0..d {
             let g = dxv[c];
             let ev_ = self.ei[i * d + c];
@@ -704,6 +792,7 @@ impl GruModel {
         let cfg = m.cfg;
         let (f, hd, dx, l) = (cfg.n_feat, cfg.n_hidden, m.dx, m.lay);
         let (hdd, dl, day) = (cfg.n_hid_d, m.dl, m.has_day());
+        let (kc, ce) = (cfg.n_class, cfg.n_class > 1);
         let h3 = 3 * hd;
         let (nb, kk) = (ws.nb, ws.k);
         let rr = nb * kk;
@@ -781,7 +870,7 @@ impl GruModel {
             m.fwd_step(nb, &mut ws.gx[j * nb * h3..(j + 1) * nb * h3], &ws.hin[r0..r1],
                        &mut ws.z[r0..r1], &mut ws.r[r0..r1], &mut ws.n[r0..r1], &mut ws.rh[r0..r1], &mut ws.hcur);
         }
-        // outputs: p = O h_in (+ P g) (+ p_u), e, e·q
+        // outputs: p = O h_in (+ P g) (+ p_u), e_k (CE: g_k), Σ_k e_k q_{i,k}
         gemm(rr, hd, f, 1.0, &ws.hin, hd, 1, &m.w[l.o..], 1, hd, 0.0, &mut ws.p, f);
         // day part per (user, day) group of rows (a day's ratings are consecutive in a lane):
         // G [ng, Hd] = g of the group's day, PG [ng, F] = G Pᵀ
@@ -805,12 +894,13 @@ impl GruModel {
             }
             gemm(ng, hdd, f, 1.0, &ws.g, hdd, 1, &m.w[dl.p..], 1, hdd, 0.0, &mut ws.pg, f);
             ws.geq[..ng * f].fill(0.0);
-            ws.gse[..ng].fill(0.0);
+            ws.gse[..ng * kc].fill(0.0);
         }
+        let mut ce_acc = 0.0f64;
         for row in 0..rr {
             let t = ws.rt[row];
             if t == NONE {
-                ws.e[row] = 0.0;
+                ws.e[row * kc..(row + 1) * kc].fill(0.0);
                 ws.eq[row * f..(row + 1) * f].fill(0.0);
                 continue;
             }
@@ -818,39 +908,67 @@ impl GruModel {
             let pk = &mut ws.p[row * f..(row + 1) * f];
             if day { axpy(pk, 1.0, &ws.pg[ws.rgrp[row] * f..(ws.rgrp[row] + 1) * f]); }
             for kf in 0..f { pk[kf] += m.pu[u * f + kf]; }
-            let q = &m.qi[i * f..(i + 1) * f];
-            let mut s = m.gbias + m.bu[u] + m.bi[i] + dot(&m.w[l.ob..l.ob + hd], &ws.hin[row * hd..(row + 1) * hd]) + dot(q, pk);
-            if day { let gi = ws.rgrp[row]; s += dot(&m.w[dl.vb..dl.vb + hdd], &ws.g[gi * hdd..(gi + 1) * hdd]); }
-            let mut e = s - resid[t];
-            if cfg.err_clip > 0.0 { e = e.clamp(-cfg.err_clip, cfg.err_clip); }
-            if day {
-                dmax(0, e);
-                if !e.is_finite() && !FIRST_BAD.swap(true, Ordering::Relaxed) {
-                    let gi = ws.rgrp[row];
-                    let g = &ws.g[gi * hdd..(gi + 1) * hdd];
-                    let hrow = &ws.hin[row * hd..(row + 1) * hd];
-                    teeln!("  {}FIRST non-finite e: user {u} item {i} row {row} b_u {} b_i {} w_b·h {} v_b·g {} q·p {} |q| {} |p| {} |pg| {} |g| {} |h| {} |p_u| {}", ptag(),
-                           m.bu[u], m.bi[i], dot(&m.w[l.ob..l.ob + hd], hrow), dot(&m.w[dl.vb..dl.vb + hdd], g), dot(q, pk),
-                           nrm2(q), nrm2(pk), nrm2(&ws.pg[gi * f..(gi + 1) * f]), nrm2(g), nrm2(hrow), nrm2(&m.pu[u * f..(u + 1) * f]));
+            let gi = if day { ws.rgrp[row] } else { 0 };
+            let gst = day.then(|| &ws.g[gi * hdd..(gi + 1) * hdd]);
+            let hrow = &ws.hin[row * hd..(row + 1) * hd];
+            let s = m.head_p(u, i, hrow, gst, pk);
+            let mut e = [0.0f32; NC];
+            if ce {
+                // CE (lab-gru2ce): g_k = softmax_k - [k == r]
+                let c = rclass(rtgs[t]);
+                let lo = ce_loss(&s, c);
+                ce_acc += lo;
+                if !lo.is_finite() && !FIRST_BAD.swap(true, Ordering::Relaxed) {
+                    teeln!("  {}FIRST non-finite CE: user {u} item {i} row {row} logits {s:?} |p| {} |h| {} |g| {} |p_u| {}", ptag(),
+                           nrm2(pk), nrm2(hrow), gst.map(nrm2).unwrap_or(0.0), nrm2(&m.pu[u * f..(u + 1) * f]));
+                }
+                let pr = softmax5(s);
+                for k in 0..NC {
+                    e[k] = pr[k] - if k == c { 1.0 } else { 0.0 };
+                    if cfg.err_clip > 0.0 { e[k] = e[k].clamp(-cfg.err_clip, cfg.err_clip); }
+                }
+                if day { dmax(0, (pr[c] - 1.0).abs()); }
+            } else {
+                e[0] = s[0] - resid[t];
+                if cfg.err_clip > 0.0 { e[0] = e[0].clamp(-cfg.err_clip, cfg.err_clip); }
+                if day {
+                    dmax(0, e[0]);
+                    if !e[0].is_finite() && !FIRST_BAD.swap(true, Ordering::Relaxed) {
+                        let (g, q) = (gst.unwrap(), &m.qi[i * f..(i + 1) * f]);
+                        teeln!("  {}FIRST non-finite e: user {u} item {i} row {row} b_u {} b_i {} w_b·h {} v_b·g {} q·p {} |q| {} |p| {} |pg| {} |g| {} |h| {} |p_u| {}", ptag(),
+                               m.bu[u], m.bi[i], dot(&m.w[l.ob..l.ob + hd], hrow), dot(&m.w[dl.vb..dl.vb + hdd], g), dot(q, pk),
+                               nrm2(q), nrm2(pk), nrm2(&ws.pg[gi * f..(gi + 1) * f]), nrm2(g), nrm2(hrow), nrm2(&m.pu[u * f..(u + 1) * f]));
+                    }
                 }
             }
-            ws.e[row] = e;
-            for kf in 0..f { ws.eq[row * f + kf] = e * q[kf]; }
+            ws.e[row * kc..(row + 1) * kc].copy_from_slice(&e[..kc]);
+            let q = &m.qi[i * kc * f..(i + 1) * kc * f];
+            for kf in 0..f {
+                let mut v = e[0] * q[kf];
+                for k in 1..kc { v += e[k] * q[k * f + kf]; }
+                ws.eq[row * f + kf] = v;
+            }
             if day {
-                let gi = ws.rgrp[row];
-                ws.gse[gi] += e;
+                for k in 0..kc { ws.gse[gi * kc + k] += e[k]; }
                 axpy(&mut ws.geq[gi * f..(gi + 1) * f], 1.0, &ws.eq[row * f..(row + 1) * f]);
             }
         }
+        if ce {
+            CE_SUM[ph()].fetch_add((ce_acc * 1e6) as u64, Ordering::Relaxed);
+            CE_CNT[ph()].fetch_add(nvalid as u64, Ordering::Relaxed);
+        }
         if day {
-            // per group: dL/dg = (Σ e q) · P + (Σ e) v_b, added to the day's dg; dP = (Σ e q)ᵀ G; dv_b = Σ (Σ e) g
+            // per group: dL/dg = (Σ e q) · P + Σ_k (Σ e_k) v_{b,k}, added to the day's dg; dP = (Σ e q)ᵀ G;
+            // dv_{b,k} = Σ (Σ e_k) g
             gemm(ng, f, hdd, 1.0, &ws.geq, f, 1, &m.w[dl.p..], hdd, 1, 0.0, &mut ws.dgr, hdd);
             gemm(f, ng, hdd, 1.0, &ws.geq, 1, f, &ws.g, hdd, 1, 0.0, &mut ws.dw[dl.p..], hdd);
             for gi in 0..ng {
-                let se = ws.gse[gi];
-                axpy(&mut ws.dw[dl.vb..dl.vb + hdd], se, &ws.g[gi * hdd..(gi + 1) * hdd]);
                 let dgr = &mut ws.dgr[gi * hdd..(gi + 1) * hdd];
-                axpy(dgr, se, &m.w[dl.vb..dl.vb + hdd]);
+                for k in 0..kc {
+                    let (se, vb) = (ws.gse[gi * kc + k], dl.vb + k * hdd);
+                    axpy(&mut ws.dw[vb..vb + hdd], se, &ws.g[gi * hdd..(gi + 1) * hdd]);
+                    axpy(dgr, se, &m.w[vb..vb + hdd]);
+                }
                 let (s, k) = ws.gkey[gi];
                 axpy(&mut ws.slots[s].dg[k * hdd..(k + 1) * hdd], 1.0, dgr);
             }
@@ -893,15 +1011,21 @@ impl GruModel {
                     ws.dhn[b * hd..(b + 1) * hd].fill(0.0); // h_in was the constant 0
                 }
                 if t == NONE { continue; }
-                let e = ws.e[row];
+                let e = &ws.e[row * kc..(row + 1) * kc];
                 if !ws.reset[row] {
-                    axpy(&mut ws.dhn[b * hd..(b + 1) * hd], e, &m.w[l.ob..l.ob + hd]);
+                    for k in 0..kc {
+                        let wb = l.ob + k * hd;
+                        axpy(&mut ws.dhn[b * hd..(b + 1) * hd], e[k], &m.w[wb..wb + hd]);
+                    }
                 }
                 let i = items[t] as usize;
-                let ri = (rtgs[t] as usize).clamp(1, 5) - 1;
-                for kf in 0..f {
-                    let q = m.qi[i * f + kf];
-                    m.qi[i * f + kf] -= lrs * cfg.lr_i * (e * ws.p[row * f + kf] + cfg.reg_i * q);
+                let ri = rclass(rtgs[t]);
+                for k in 0..kc {
+                    let qr = (i * kc + k) * f;
+                    for kf in 0..f {
+                        let q = m.qi[qr + kf];
+                        m.qi[qr + kf] -= lrs * cfg.lr_i * (e[k] * ws.p[row * f + kf] + cfg.reg_i * q);
+                    }
                 }
                 m.item_updates(i, ri, e, &ws.dxv[b * dx..(b + 1) * dx]);
             }
@@ -914,11 +1038,14 @@ impl GruModel {
         gemm(hd, rr, hd, 1.0, &ws.da[2 * hd..], 1, h3, &ws.rh, hd, 1, 0.0, &mut ws.dw[l.uh..], hd);
         gemm(f, rr, hd, 1.0, &ws.eq, 1, f, &ws.hin, hd, 1, 0.0, &mut ws.dw[l.o..], hd);
         ws.dw[l.bz..l.bz + h3].fill(0.0);
-        ws.dw[l.ob..l.ob + hd].fill(0.0);
+        ws.dw[l.ob..l.ob + kc * hd].fill(0.0);
         for row in 0..rr {
             if ws.rt[row] == NONE { continue; }
             axpy(&mut ws.dw[l.bz..l.bz + h3], 1.0, &ws.da[row * h3..(row + 1) * h3]);
-            axpy(&mut ws.dw[l.ob..l.ob + hd], ws.e[row], &ws.hin[row * hd..(row + 1) * hd]);
+            for k in 0..kc {
+                let wb = l.ob + k * hd;
+                axpy(&mut ws.dw[wb..wb + hd], ws.e[row * kc + k], &ws.hin[row * hd..(row + 1) * hd]);
+            }
         }
 
         // ---- per (user, chunk) segment: b_u, p_u ----
@@ -928,18 +1055,18 @@ impl GruModel {
                 let row = j * nb + b;
                 if ws.rt[row] == NONE { break; }
                 let u = ws.ru[row];
-                let mut dbu = 0.0f32;
+                let mut dbu = [0.0f32; NC];
                 ws.dpu.fill(0.0);
                 let mut cnt = 0usize;
                 while j < kk {
                     let row = j * nb + b;
                     if ws.rt[row] == NONE || ws.ru[row] != u { break; }
-                    dbu += ws.e[row];
+                    for k in 0..kc { dbu[k] += ws.e[row * kc + k]; }
                     axpy(&mut ws.dpu, 1.0, &ws.eq[row * f..(row + 1) * f]);
                     cnt += 1;
                     j += 1;
                 }
-                m.bu[u] -= lrs * cfg.lr_ub * dbu;
+                for k in 0..kc { m.bu[u * kc + k] -= lrs * cfg.lr_ub * dbu[k]; }
                 for kf in 0..f {
                     let p = m.pu[u * f + kf];
                     m.pu[u * f + kf] -= lrs * cfg.lr_u * (ws.dpu[kf] + cfg.reg_u * cnt as f32 * p);
@@ -986,7 +1113,7 @@ impl GruModel {
     /// the day structures are shared).
     fn worker_clone(&self) -> GruModel {
         GruModel {
-            cfg: self.cfg, dx: self.dx, ddx: self.ddx, gbias: self.gbias,
+            cfg: self.cfg, dx: self.dx, ddx: self.ddx, ck: self.ck,
             bu: self.bu.clone(), bi: self.bi.clone(), pu: self.pu.clone(), qi: self.qi.clone(),
             ei: self.ei.clone(), er: self.er.clone(), y: self.y.clone(), w: self.w.clone(),
             am: self.am.clone(), av: self.av.clone(),
@@ -1027,7 +1154,7 @@ impl GruModel {
             let us: Vec<usize> = bl.concat();
             Wk { m: self.worker_clone(), ws, q: bl[0].clone().into_iter(), blocks: bl.to_vec(), nb: 1, us, live: true }
         }).collect();
-        let (f, d, dd, ni) = (cfg.n_feat, cfg.n_emb, cfg.n_emb_d, tr.n_items);
+        let (f, d, dd, ni, kc) = (cfg.n_feat, cfg.n_emb, cfg.n_emb_d, tr.n_items, cfg.n_class);
         let (mut mark_i, mut mark_y) = (vec![false; ni], vec![false; ni]);
         let (mut rows_i, mut rows_y): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
         let mut rounds = 0usize;
@@ -1065,14 +1192,14 @@ impl GruModel {
             merge!(w, [(0, self.wlen)]);
             if cfg.adam { merge!(am, [(0, self.wlen)]); merge!(av, [(0, self.wlen)]); }
             merge!(er, [(0, 5 * d)]);
-            merge!(qi, rows_i.iter().map(|&i| (i * f, (i + 1) * f)));
-            merge!(bi, rows_i.iter().map(|&i| (i, i + 1)));
+            merge!(qi, rows_i.iter().map(|&i| (i * kc * f, (i + 1) * kc * f)));
+            merge!(bi, rows_i.iter().map(|&i| (i * kc, (i + 1) * kc)));
             merge!(ei, rows_i.iter().map(|&i| (i * d, (i + 1) * d)));
             if self.has_day() { merge!(y, rows_y.iter().map(|&j| (j * dd, (j + 1) * dd))); }
         }
         for w in &wk {
             for &u in &w.us {
-                self.bu[u] = w.m.bu[u];
+                self.bu[u * kc..(u + 1) * kc].copy_from_slice(&w.m.bu[u * kc..(u + 1) * kc]);
                 self.pu[u * f..(u + 1) * f].copy_from_slice(&w.m.pu[u * f..(u + 1) * f]);
             }
         }
@@ -1210,7 +1337,7 @@ impl GruModel {
     // checks, states
     // ------------------------------------------------------------------
 
-    /// Loss 0.5 Σ e² of one user's training ratings in the given order (sequential forward).
+    /// Loss 0.5 Σ e² (CE: Σ -ln p_r) of one user's training ratings in the given order (sequential forward).
     fn seq_loss(&self, tr: &Dataset, u: usize, order: &[usize]) -> f64 {
         let hd = self.cfg.n_hidden;
         let (mut h, mut h2) = (vec![0.0f32; hd], vec![0.0f32; hd]);
@@ -1244,10 +1371,14 @@ impl GruModel {
             let i = tr.item_idxs[t] as usize;
             let o = if self.has_day() {
                 let k = tday[t - offs0];
-                self.out2(u, i, &h, &gs[k * hdd..(k + 1) * hdd])
-            } else { self.out(u, i, &h) };
-            let e = (o - tr.residuals[t]) as f64;
-            loss += 0.5 * e * e;
+                self.head(u, i, &h, Some(&gs[k * hdd..(k + 1) * hdd]))
+            } else { self.head(u, i, &h, None) };
+            if self.cfg.n_class > 1 {
+                loss += ce_loss(&o, rclass(tr.raw_ratings[t]));
+            } else {
+                let e = (o[0] - tr.residuals[t]) as f64;
+                loss += 0.5 * e * e;
+            }
             self.make_x(&mut x, i, tr.raw_ratings[t], gap_feat(tr.dates[t], prev));
             prev = Some(tr.dates[t]);
             self.gru_step(&x, &h, &mut h2, &mut z, &mut r, &mut n);
@@ -1257,7 +1388,8 @@ impl GruModel {
     }
 
     /// GRADCHECK=1: one batched round (2 lanes x 3 users, one chunk) against finite differences:
-    /// every shared weight (rating GRU, O, w_b, day GRU, P, v_b), then y (from the y step alone).
+    /// every shared weight (rating GRU, O, w_b, day GRU, P, v_b; w_{b,k}, v_{b,k} with CE=1), then y
+    /// (from the y step alone). The loss is the training one (0.5 e² or CE).
     fn grad_check(&mut self, tr: &Dataset) {
         let offs = calc_user_offsets(tr);
         let day = self.has_day();
@@ -1267,10 +1399,11 @@ impl GruModel {
             (30..=120).contains(&n) && nx > 0
         }).take(6).collect();
         assert!(us.len() == 6, "gradcheck: not enough users");
-        let (f, hd, hdd) = (self.cfg.n_feat, self.cfg.n_hidden, self.cfg.n_hid_d);
+        let (f, hd, hdd, kc) = (self.cfg.n_feat, self.cfg.n_hidden, self.cfg.n_hid_d, self.cfg.n_class);
         for p in self.lay.o..self.lay.o + f * hd { self.w[p] *= 30.0; }
         for p in self.dl.p..self.dl.p + f * hdd { self.w[p] *= 30.0; }
-        for p in self.dl.vb..self.dl.vb + hdd { self.w[p] = 0.1 * ((p % 7) as f32 - 3.0); }
+        for p in self.dl.vb..self.dl.vb + kc * hdd { self.w[p] = 0.1 * ((p % 7) as f32 - 3.0); }
+        if kc > 1 { for p in self.lay.ob..self.lay.ob + kc * hd { self.w[p] = 0.1 * ((p % 5) as f32 - 2.0); } }
         for v in self.qi.iter_mut() { *v *= 30.0; }
         for v in self.y.iter_mut() { *v *= 3.0; }
         let saved = self.cfg;
@@ -1501,9 +1634,9 @@ impl Regressor for GruModel {
         assert!(cfg.n_hidden <= MAX_H && cfg.n_hid_d <= MAX_H);
         assert!(cfg.batch > 0, "lab-gru has only the batched path (BATCH > 0)");
         let mut rng = StdRng::seed_from_u64(cfg.seed);
-        let (f, hd, d) = (cfg.n_feat, cfg.n_hidden, cfg.n_emb);
+        let (f, hd, d, kc) = (cfg.n_feat, cfg.n_hidden, cfg.n_emb, cfg.n_class);
         let dx = d + 1;
-        let lay = WLayout::new(hd, dx, f);
+        let lay = WLayout::new(hd, dx, f, kc);
         assert!(lay.wr == lay.wz + hd * dx && lay.wh == lay.wr + hd * dx);
         assert!(lay.ur == lay.uz + hd * hd && lay.uh == lay.ur + hd * hd);
         assert!(lay.br == lay.bz + hd && lay.bh == lay.br + hd);
@@ -1512,19 +1645,19 @@ impl Regressor for GruModel {
             let dist = Normal::<f32>::new(0.0, s).unwrap();
             (0..n).map(|_| dist.sample(&mut rng)).collect()
         };
-        let qi = randv(tr.n_items * f, cfg.sigma_i);
+        let qi = randv(tr.n_items * kc * f, cfg.sigma_i); // q_{i,k}
         let ei = randv(tr.n_items * d, cfg.sigma_e);
         let er = randv(5 * d, cfg.sigma_e);
         let mut w = randv(lay.len, cfg.sigma_w);
         for p in lay.o..lay.o + f * hd { w[p] *= cfg.sigma_o / cfg.sigma_w.max(1e-12); }
-        for p in lay.ob..lay.ob + hd { w[p] = 0.0; }
+        for p in lay.ob..lay.ob + kc * hd { w[p] = 0.0; } // w_{b,k}
         for p in lay.bz..lay.bz + 3 * hd { w[p] = 0.0; }
         let _ = rng.random::<u32>();
 
         // day part (own RNG, so the rating part is initialised exactly as in lab-gru2)
         let (hdd, ddim) = (cfg.n_hid_d, cfg.n_emb_d);
         let ddx = ddim + 1;
-        let dl = DLayout::new(lay.len, hdd, ddx, f);
+        let dl = DLayout::new(lay.len, hdd, ddx, f, kc);
         let (mut uoff, mut days, mut xitems, mut y) = (vec![0usize; tr.n_users + 1], Vec::new(), Vec::<i32>::new(), Vec::new());
         if hdd > 0 {
             (uoff, days, xitems) = build_days(tr, pr);
@@ -1538,15 +1671,28 @@ impl Regressor for GruModel {
             let mut wd = randv(dl.end - dl.wz, cfg.sigma_w);
             let b = dl.wz;
             for p in dl.p..dl.p + f * hdd { wd[p - b] *= cfg.sigma_o / cfg.sigma_w.max(1e-12); }
-            for p in dl.vb..dl.vb + hdd { wd[p - b] = 0.0; }
+            for p in dl.vb..dl.vb + kc * hdd { wd[p - b] = 0.0; } // v_{b,k}
             for p in dl.bz..dl.bz + 3 * hdd { wd[p - b] = 0.0; }
             w.extend_from_slice(&wd);
         }
         let wlen = w.len();
         assert_eq!(wlen, if hdd > 0 { dl.end } else { lay.len });
+        let mut ck = [0.0f32; NC];
+        if kc > 1 {
+            // CE (lab-gru2ce): c_k = ln class frequency of the training set, fixed
+            assert!(tr.raw_ratings.iter().zip(tr.residuals.iter()).all(|(&r, &y)| r as f32 == y),
+                    "CE=1 needs --target rtg (residuals = ratings)");
+            let mut cnt = [0u64; NC];
+            for &r in tr.raw_ratings.iter() { cnt[rclass(r)] += 1; }
+            let tot: u64 = cnt.iter().sum();
+            for c in 0..NC { ck[c] = (cnt[c].max(1) as f64 / tot as f64).ln() as f32; }
+            teeln!("{}CE: softmax over ratings 1..5, c_k = ln freq = {:?} (fixed); per class q_i, b_i, b_u, w_b, v_b; shared p_u, O, P, both GRUs", ptag(), ck);
+        } else {
+            ck[0] = calc_gbias(tr);
+        }
         Self {
-            cfg, dx, ddx, gbias: calc_gbias(tr),
-            bu: vec![0.0; tr.n_users], bi: vec![0.0; tr.n_items],
+            cfg, dx, ddx, ck,
+            bu: vec![0.0; tr.n_users * kc], bi: vec![0.0; tr.n_items * kc],
             pu: vec![0.0; tr.n_users * f], qi, ei, er, y, am: vec![0.0; wlen], av: vec![0.0; wlen], w, lay, dl, wlen,
             epoch_lr: 1.0,
             epoch_lr_w: 1.0,
@@ -1559,11 +1705,24 @@ impl Regressor for GruModel {
     fn n_epochs(&self) -> usize { self.cfg.n_epochs }
 
     fn predict(&self, u: usize, i: usize, day: i32) -> f32 {
+        let s = self.head_at(u, i, day);
+        if self.cfg.n_class == 1 { return s[0]; }
+        // CE: the expectation Σ_k k p_k
+        let p = softmax5(s);
+        (0..NC).map(|c| (c + 1) as f32 * p[c]).sum()
+    }
+
+    fn n_subscores(&self) -> usize { 3 }
+
+    fn subscore_names(&self) -> Vec<String> {
+        ["bias", "mf", "gru"].iter().map(|s| s.to_string()).collect()
+    }
+
+    fn predict_subscores(&self, u: usize, i: usize, day: i32) -> ndarray::Array1<f32> {
         let zero = [0.0f32; MAX_H];
         let h = self.state_for(u, day).unwrap_or(&zero[..self.cfg.n_hidden]);
-        if !self.has_day() { return self.out(u, i, h); }
-        let g = self.dstate_for(u, day).unwrap_or(&zero[..self.cfg.n_hid_d]);
-        self.out2(u, i, h, g)
+        let g = self.has_day().then(|| self.dstate_for(u, day).unwrap_or(&zero[..self.cfg.n_hid_d]));
+        ndarray::Array1::from_vec(self.parts(u, i, h, g).to_vec())
     }
 
     fn fit_epoch(&mut self, tr: &Dataset, _pr: &MaskedDataset, epoch: usize) {
@@ -1623,6 +1782,14 @@ impl Regressor for GruModel {
                 rowmax(&self.qi, f), rowmax(&self.ei, d), rowmax(&self.pu, f), rowmax(&self.er, d), on,
                 self.bi.iter().fold(0.0f32, |a, x| a.max(x.abs())), self.bu.iter().fold(0.0f32, |a, x| a.max(x.abs())));
         }
+        if cfg.n_class > 1 {
+            // lab-gru2ce's train-CE line
+            let (cs, cn) = (CE_SUM[ph()].swap(0, Ordering::Relaxed), CE_CNT[ph()].swap(0, Ordering::Relaxed));
+            let l = self.lay;
+            let wbn: f32 = self.w[l.ob..l.len].iter().map(|x| x * x).sum::<f32>().sqrt();
+            teeln!("  {}epoch {epoch}: train CE {:.5} (running mean over {} training rows, during the epoch), |w_bk| {:.3}", ptag(),
+                   cs as f64 / 1e6 / cn.max(1) as f64, cn, wbn);
+        }
         let cnt = GN_CNT[ph()].swap(0, Ordering::Relaxed).max(1);
         let gmean = GN_SUM[ph()].swap(0, Ordering::Relaxed) as f64 / 1000.0 / cnt as f64;
         let clipped = GN_CLIPPED[ph()].swap(0, Ordering::Relaxed) as f64 / cnt as f64;
@@ -1667,6 +1834,9 @@ pub fn config(args: &LabArgs, day: bool) -> GruConfig {
     let n_emb: usize = ev("NEMB", 10);
     let n_hid_d = if day { ev("NHID_D", n_hidden) } else { 0 };
     assert!(!day || n_hid_d > 0, "grud needs NHID_D > 0 (use the gru subcommand for no day part)");
+    let ce = ev("CE", 0usize) == 1;
+    assert!(!ce || !subscores(), "SUBSCORES=1 is for the squared model only: with CE=1 the logits do not add up to the column (use CLASS_COLS=1)");
+    assert!(ce || !class_cols(), "CLASS_COLS=1 needs CE=1");
     GruConfig {
         n_feat: ev("NFEAT", 10),
         n_hidden,
@@ -1703,6 +1873,7 @@ pub fn config(args: &LabArgs, day: bool) -> GruConfig {
                 "sum" => 0.0, "mean" => 1.0, "sqrt" => 0.5, m => panic!("MERGE={m}: sum, sqrt or mean (or MERGE_POW=a)"),
             }
         },
+        n_class: if ce { NC } else { 1 },
     }
 }
 
@@ -1737,6 +1908,10 @@ pub fn run(cfg: GruConfig, args: &LabArgs, split: Split, prog: &str) {
         format!("sync, {} workers, merge {} (deterministic)", cfg.n_work, match cfg.merge_pow { p if p == 0.0 => "sum".to_string(), p if p == 1.0 => "mean".to_string(), p => format!("sum / k^{p}") })
     } else { "hogwild (HOGWILD=1; not reproducible with more than one thread)".to_string() });
     teeln!("same-day order: {}", if DAY_SORT.load(Ordering::Relaxed) { "movie id (DAY_SORT=1)" } else { "shuffled" });
+    if cfg.n_class > 1 {
+        assert!(args.target == "rtg", "CE=1 needs --target rtg");
+        teeln!("output: CE head over ratings 1..5 (CE=1), column = Σ_k k p_k{}", if class_cols() { ", CLASS_COLS=1: also <name>-p1..p4" } else { "" });
+    }
     // a smoke run trains EPOCHS (default 2), unless MIN_EPOCHS asks for the probe-based stop
     let fixed = has_knob("EPOCHS") || (args.sampled() && !has_knob("MIN_EPOCHS"));
     let (min_ep, max_ep): (usize, usize) =
@@ -1787,6 +1962,7 @@ fn phase1(cfg: GruConfig, target: &str, name: &str, split: Split, fixed: bool,
     let eval_every: usize = if fixed { ev("EVAL_EVERY", 1usize).max(1) } else { 1 };
     let (mut best, mut best_ep) = (f64::INFINITY, 0usize);
     let (mut keep, mut keep_r, mut keep_ep) = (None, f64::NAN, 0usize);
+    let (mut keep_sub, mut keep_cls) = (None, None);
     let raw = ev("RAW_CURVE", 0usize) == 1;
     for epoch in 1..=max_ep {
         model.fit_epoch(&tr, &prm, epoch);
@@ -1804,15 +1980,39 @@ fn phase1(cfg: GruConfig, target: &str, name: &str, split: Split, fixed: bool,
         if save_epochs() { save_epoch(dir, name, split.pr, epoch, &p); }
         if r < best { best = r; best_ep = epoch; }
         // fixed: the last epoch's column; otherwise the best one so far
-        if fixed || best_ep == epoch { keep = Some(p); keep_r = r; keep_ep = epoch; }
+        if fixed || best_ep == epoch {
+            if subscores() { keep_sub = Some(crate::calc_subscores(&model, &pr)); }
+            if class_cols() { keep_cls = Some(model.class_cols(&pr)); }
+            keep = Some(p); keep_r = r; keep_ep = epoch;
+        }
         if !fixed && epoch >= min_ep && epoch - best_ep >= patience {
             teeln!("  {}stop: best {} RMSE {best:.5} at epoch {best_ep}, none better in the last {patience} epochs", ptag(), split.pr);
             break;
         }
     }
     ndarray_npy::write_npy(format!("{dir}/{name}.{}.npy", split.pr), &keep.unwrap()).unwrap();
+    if let Some(sub) = keep_sub { write_subscores(&model, &sub, dir, name, split.pr); }
+    if let Some(c) = keep_cls { write_class_cols(&c, dir, name, split.pr); }
     teeln!("{}{} RMSE {keep_r:.5} (epoch {keep_ep})", ptag(), split.pr);
     keep_ep
+}
+
+/// SUBSCORES=1: also write the column's three parts, `<name>-{bias,mf,gru}.<ds>.npy` (output only).
+fn subscores() -> bool { ev("SUBSCORES", 0usize) == 1 }
+
+fn write_subscores(model: &GruModel, sub: &ndarray::Array2<f32>, dir: &str, name: &str, ds: &str) {
+    for (j, part) in model.subscore_names().iter().enumerate() {
+        ndarray_npy::write_npy(format!("{dir}/{name}-{part}.{ds}.npy"), &sub.column(j).to_owned()).unwrap();
+    }
+}
+
+/// CLASS_COLS=1 (CE only): also write the column's P(r=1)..P(r=4) as `<name>-p1..p4.<ds>.npy`, 1 + 4 p_k.
+fn class_cols() -> bool { ev("CLASS_COLS", 0usize) == 1 }
+
+fn write_class_cols(cols: &[ndarray::Array1<f32>], dir: &str, name: &str, ds: &str) {
+    for (k, col) in cols.iter().enumerate() {
+        ndarray_npy::write_npy(format!("{dir}/{name}-p{}.{ds}.npy", k + 1), col).unwrap();
+    }
 }
 
 /// SAVE_EPOCHS=1: keep every evaluated epoch's predictions (output only, see the header).
@@ -1860,5 +2060,7 @@ fn phase2(cfg: GruConfig, target: &str, name: &str, split: Split, n: usize) {
         teeln!("{}Epoch {n:02} | quiz RMSE {:.5} (diagnostic only)", ptag(), rmse_from_preds(&p, &pr));
     }
     ndarray_npy::write_npy(format!("{dir}/{name}.{}.npy", split.fulltrain_pr), &p).unwrap();
+    if subscores() { write_subscores(&model, &crate::calc_subscores(&model, &pr), dir, name, split.fulltrain_pr); }
+    if class_cols() { write_class_cols(&model.class_cols(&pr), dir, name, split.fulltrain_pr); }
     teeln!("{}{} column written ({n} epochs)", ptag(), split.fulltrain_pr);
 }
