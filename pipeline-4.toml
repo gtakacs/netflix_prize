@@ -77,7 +77,7 @@ cmd = "cargo build --release --bin fit && RAYON_NUM_THREADS=4 {env} ./target/rel
 [defaults.vfeat]
 inputs_from = ["ingest", "split_4"]
 inputs = ["src/bin/fit.rs"]
-voting_models = "voting-2.toml"
+voting_models = "voting-4.toml"
 outputs = [
     "{preds}/{feature}.{pr}.npy",
     "{preds}/{feature}.{fulltrain_pr}.npy",

@@ -13,12 +13,12 @@ fn ev<T: std::str::FromStr>(key: &str, default: T) -> T {
     env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
-/// Split for this run, from the `-p FILE` manifest. Defaults to the new split,
+/// Split for this run, from the `-p FILE` manifest. Defaults to split_4,
 /// so an ad-hoc probe run (`dnn dnn-x1`) needs no extra argument.
 fn split_arg(args: &[String]) -> Split {
     let path = args.iter().position(|a| a == "-p")
         .map(|i| args.get(i + 1).expect("'-p' requires a manifest path").as_str())
-        .unwrap_or("pipeline-2.toml");
+        .unwrap_or("pipeline-4.toml");
     Split::from_pipeline(path)
 }
 

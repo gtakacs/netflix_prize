@@ -17,10 +17,10 @@ do not have to train them:
 
 ```
 cargo build --release --bin preds
-./target/release/preds pull 'preds_2/*'
+./target/release/preds pull 'preds_4/*'
 ```
 
-You also need `data/` (`run --setup`: download, ingest, split_2).
+You also need `data/` (`run --setup`: download, ingest, split_4).
 
 ## 1. Copy the template
 
@@ -55,7 +55,7 @@ sampled rows, so it can neither overwrite nor be mistaken for a real column.
 cargo run --release --bin lab-foo
 ```
 
-This is the `train_2 -> probe_2` phase only, and it prints the probe RMSE per
+This is the `train_4 -> probe_4` phase only (split_4, `pipeline-4.toml`, is the default), and it prints the probe RMSE per
 epoch. The `fulltrain -> qual` phase costs as much again and only matters once
 the column has earned a place, so it is off by default; `--final` turns it on.
 
@@ -66,7 +66,7 @@ environment, so a retry needs no recompile:
 EPOCHS=20 LR=0.01 cargo run --release --bin lab-foo
 ```
 
-Useful flags: `--target "0.5*dnn-24"` trains on what another model left over
+Useful flags: `--target "0.5*s4-dnn-24"` trains on what another model left over
 (the residual trick most of the project's chains are built on), `-p
 pipeline-1.toml` runs against another split, and a positional argument
 overrides the model name.
@@ -78,10 +78,10 @@ number. What matters is what the column adds to the ensemble:
 
 ```
 cargo build --release --features blas --bin ridge
-./target/release/ridge --ensemble s2 -m preds_lab/lab-foo
+./target/release/ridge --ensemble s4 -m preds_lab/lab-foo
 ```
 
-`--ensemble s2` is the stored single-split blend of split_2 from `ensembles.toml`. The
+`--ensemble s4` is the stored single-split blend of split_4 from `ensembles.toml`. The
 command fits it twice out of one shared Gram matrix, with and without your
 column, and prints:
 
@@ -94,7 +94,7 @@ column, and prints:
 - the reference rows against their recorded values, so a gain is never read off
   a baseline that has silently drifted.
 
-Nothing is copied into `preds_2/`: a `dir/name` column is read where it lies.
+Nothing is copied into `preds_4/`: a `dir/name` column is read where it lies.
 Without a `--final` run there are no qual predictions, so the quiz column shows
 `-` and the probe numbers carry the measurement. Run `--final` once the probe
 delta justifies it.
@@ -113,16 +113,17 @@ Once a column is worth keeping:
 
 1. Move the model into `src/<name>.rs` and declare it in `src/lib.rs` if anything
    else will reuse it. A one-off can stay in its binary.
-2. Add a job to `pipeline-2.toml`. `jobtype = "anysplit_model"` lets one
-   binary serve both splits (it takes its `Split` from `-p`).
-3. Run it with `--final` for the qual column, and move the files from
-   `preds_lab/` to `preds_2/`.
-4. Add the name to the right group in `models-2.toml`.
+2. Give it a runner in `src/bin/fit.rs` (the dispatcher every split's model jobs
+   run through; it takes its `Split` from `-p`) and add an `s4-` job to
+   `pipeline-4.toml` (`jobtype = "s3model"`, the knobs in `env`).
+3. Run the job (`run -p pipeline-4.toml s4-foo`); it trains both phases and
+   writes into `preds_4/`.
+4. Add the name to the right group in `models-4.toml`.
 5. `./target/release/preds push`.
 
 ## What to know before writing the model
 
-- **Sort order differs by set.** Training sets (`train`, `train_2`, `fulltrain`)
+- **Sort order differs by set.** Training sets (`train`, `train_4`, `fulltrain`)
   are user-sorted, so `calc_user_offsets` gives each user's contiguous block.
   Probe and qual are item-sorted; user offsets are meaningless there, scan
   instead.

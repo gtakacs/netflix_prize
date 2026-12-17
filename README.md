@@ -41,22 +41,22 @@ Computations are orchestrated by the `run` binary, which reads a pipeline
 manifest and runs the requested job. From a fresh clone, one command prepares
 all the data (see [Data](#data)): it builds the three data binaries, fetches
 the archive, parses it into the `.npy` arrays the rest of the pipeline
-consumes, and derives the second split. Steps whose outputs already exist are
+consumes, and derives split_4. Steps whose outputs already exist are
 skipped, so it is safe to re-run:
 
 ```
 ./target/release/run --setup         # data/raw/ -> data/{train,probe,fulltrain,qual}/
-                                     #           -> data/{train_2,probe_2}/  (~3.3 GB)
+                                     #           -> data/{train_4,probe_4}/  (~3.3 GB)
 ./target/release/run                 # list all jobs (pipeline-1.toml) and their status
-./target/release/run -p pipeline-2.toml tsvdx4-64    # train a single model
+./target/release/run -p pipeline-4.toml s4-tsvdx4-160o  # train a single model
 ```
 
 The three steps are ordinary jobs and can also be run one at a time:
 `download` fetches the archive into `data/raw/`, `ingest` parses it, and
-`split_2` (in `pipeline-2.toml` only) derives `train_2`/`probe_2` from
-`train`/`probe` with `split 2`.
+`split_4` (in `pipeline-4.toml` only) derives `train_4`/`probe_4` from
+`train`/`probe` with `split 4`.
 
-See [Pipeline](#pipeline) below for the available flags, the three manifests,
+See [Pipeline](#pipeline) below for the available flags, the manifests,
 and how job dependencies are resolved.
 
 ## Predictions without training
@@ -92,21 +92,26 @@ row                    quiz (columns)   expected       delta
 1/tx                    0.864147 (68)   0.864147    -2.80e-7  OK
 ...
 1/*                    0.857173 (180)   0.857173    +1.86e-8  OK
-2/*                    0.857715 (175)   0.857715    -1.54e-7  OK
+4/*                    0.857026 (137)   0.857026    +4.05e-7  OK
 3/*                    0.856848 (225)   0.856848    +4.07e-7  OK
-ensemble               0.855280 (580)   0.855280    +4.64e-7  OK
+ensemble               0.855282 (542)   0.855282    -2.12e-7  OK
 
-Reference check: PASS (26 rows within 1e-5)
+Reference check: PASS (27 rows within 1e-5)
 ```
 
 It takes about half a minute, exits non-zero if the numbers have drifted, and
 needs no dataset download: the qualifying-set labels ship with the repo
 (`data/qual_ratings/qual_ratings.csv.gz`), and the blend reads them directly
 when `data/qual/` has not been ingested. The default blend, `cross1`, combines
-the three splits (split_1 `pipeline-1.toml`, split_2 `pipeline-2.toml` and split_3
-`pipeline-3.toml`; split_2 was called the new split until 2026-11-20); `--ensemble s1`,
-`s2` and `s3` run single-split blends,
+three splits (split_1 `pipeline-1.toml`, split_4 `pipeline-4.toml` and split_3
+`pipeline-3.toml`); `--ensemble s1`, `s3` and `s4` (`s1base` / `s3base` / `s4base`: the base
+columns only) run single-split blends,
 which are fitted on their probe set and report a probe number too.
+
+split_4 replaced split_2 (`pipeline-2.toml`, called the new split until 2026-11-20) in
+`cross1` on 2026-12-17: it has split_2's ratings, but its train set is sorted by date within
+each user (split_2's was not), and every one of its columns is a pipeline job (a few of
+split_2's had none). The `s2` blend still runs on split_2's columns.
 
 The original split of the project (`pipeline-old.toml`, `preds_old/`) was retired on
 2026-11-20: split_1 has the same train / probe sets, is stronger, and unlike the old
@@ -193,6 +198,9 @@ train/probe split:
   Many of its jobs have a dedicated binary at `src/bin/<name>-2.rs` with
   hardcoded config.
 - `pipeline-3.toml` — `data/{train_3,probe_3,fulltrain,qual}` → `preds_3/`
+- `pipeline-4.toml` — `data/{train_4,probe_4,fulltrain,qual}` → `preds_4/`. split_2's
+  ratings with a (user, date, item) sorted train; its jobs (`s4-` names) run split_2's
+  models through the shared `fit` runners. It replaced split_2 in `cross1` on 2026-12-17.
 
 The orchestrator `src/bin/run.rs` reads a manifest, computes each job's
 status (`READY` / `BLOCKED` / `DONE`) from file existence, and runs the
@@ -202,11 +210,11 @@ requested job:
 ./target/release/run                 # list jobs (pipeline-1.toml)
 ./target/release/run JOB             # run JOB
 ./target/release/run -f JOB          # force re-run
-./target/release/run --setup         # download + ingest + split_2 in one go
+./target/release/run --setup         # download + ingest + split_4 in one go
 ./target/release/run -c -f           # delete preds files no active job references
 ```
 
-`-p FILE` selects another manifest, e.g. `-p pipeline-2.toml` (default is
+`-p FILE` selects another manifest, e.g. `-p pipeline-4.toml` (default is
 `pipeline-1.toml`).
 
 ## Trying your own predictor

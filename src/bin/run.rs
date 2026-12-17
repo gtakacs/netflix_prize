@@ -136,7 +136,7 @@ fn run_one(job_name: &str, resolved: &IndexMap<String, ResolvedJob>, force: bool
     }
 }
 
-const PIPELINE_2: &str = "pipeline-2.toml";
+const PIPELINE_4: &str = "pipeline-4.toml";
 
 /// Total size of a directory tree, for the closing summary.
 fn dir_size(path: &str) -> u64 {
@@ -156,7 +156,7 @@ fn human(bytes: u64) -> String {
 }
 
 /// Everything a fresh clone needs before any model can run: fetch the archive,
-/// parse it into the npy datasets, then derive the second split. The three
+/// parse it into the npy datasets, then derive split_4. The three
 /// jobs live in two manifests, so they are run by name rather than by walking
 /// one graph. Each is skipped when its outputs are already there.
 fn cmd_setup(pipeline_path: &str, force: bool) -> ExitCode {
@@ -167,7 +167,7 @@ fn cmd_setup(pipeline_path: &str, force: bool) -> ExitCode {
     println!("  build      {}", build);
     println!("  download   data/raw/  (697 MB archive, md5 verified, resumable)");
     println!("  ingest     data/{{train,probe,fulltrain,qual}}/   [{}]", pipeline_path);
-    println!("  split_2    data/{{train_2,probe_2}}/                [{}]", PIPELINE_2);
+    println!("  split_4    data/{{train_4,probe_4}}/                [{}]", PIPELINE_4);
     println!();
     println!("About 3.3 GB on disk when finished. Steps whose outputs exist are skipped.");
     println!();
@@ -185,9 +185,9 @@ fn cmd_setup(pipeline_path: &str, force: bool) -> ExitCode {
         }
     }
 
-    // download and ingest come from the selected manifest, split_2 only exists
-    // in the split_2 one.
-    for (path, jobs) in [(pipeline_path, &["download", "ingest"][..]), (PIPELINE_2, &["split_2"][..])] {
+    // download and ingest come from the selected manifest, split_4 only exists
+    // in the split_4 one.
+    for (path, jobs) in [(pipeline_path, &["download", "ingest"][..]), (PIPELINE_4, &["split_4"][..])] {
         let pipeline = match Pipeline::load(path) {
             Ok(p) => p,
             Err(e) => {
@@ -207,7 +207,7 @@ fn cmd_setup(pipeline_path: &str, force: bool) -> ExitCode {
 
     println!();
     println!("Datasets ready:");
-    for d in ["train", "probe", "fulltrain", "qual", "train_2", "probe_2"] {
+    for d in ["train", "probe", "fulltrain", "qual", "train_4", "probe_4"] {
         let path = format!("data/{}", d);
         let size = dir_size(&path);
         if size > 0 {
@@ -229,7 +229,7 @@ fn print_help() {
     println!("                             not referenced by any active job");
     println!("  -f, --force                re-run JOB even if DONE; or actually delete with --clean");
     println!("      --setup                fetch the dataset, parse it into npy arrays and");
-    println!("                             derive both splits (download, ingest, split_2)");
+    println!("                             derive both splits (download, ingest, split_4)");
     println!("  -h, --help                 show this help");
     println!("  JOB                        run the named job");
 }

@@ -3,7 +3,7 @@
 // predictions land in preds_lab/, so nothing here can disturb the stable set.
 //
 //   cargo run --release --bin lab-example -- --smoke   # minutes: does it run?
-//   cargo run --release --bin lab-example              # full train_2 -> probe_2
+//   cargo run --release --bin lab-example              # full train_4 -> probe_4
 //   cargo run --release --bin lab-example -- --final   # + fulltrain -> qual
 //
 // See docs/EXPERIMENTS.md.
@@ -50,7 +50,7 @@ impl Regressor for LabModel {
 
     // Predicts the *residual* the dataset was loaded with: the rating itself
     // under the default "rtg" target, what the base model left over under a
-    // "0.5*dnn-24" one.
+    // "0.5*s4-dnn-24" one.
     fn predict(&self, u: usize, i: usize, _day: i32) -> f32 {
         self.gbias + self.ubias[u] + self.ibias[i]
     }

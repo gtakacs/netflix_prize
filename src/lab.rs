@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub const LAB_PREDS_DIR: &str = "preds_lab";
 
 /// Manifest a lab run takes its datasets from when `-p` is absent.
-pub const DEFAULT_MANIFEST: &str = "pipeline-2.toml";
+pub const DEFAULT_MANIFEST: &str = "pipeline-4.toml";
 
 /// Fraction of users a `--smoke` run keeps.
 const SMOKE_SAMPLE: f64 = 0.02;
@@ -36,7 +36,7 @@ pub struct LabArgs {
     pub name: String,
     /// Pipeline manifest the datasets come from.
     pub manifest: String,
-    /// Target spec for `Dataset::load`: "rtg", or "0.5*dnn-24" to train on what
+    /// Target spec for `Dataset::load`: "rtg", or "0.5*s4-dnn-24" to train on what
     /// another model left over.
     pub target: String,
     /// `--final`: also run the fulltrain -> qual phase, needed only once the
