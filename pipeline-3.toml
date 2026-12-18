@@ -1739,3 +1739,20 @@ seeds = [1]
 inputs_from = ["vfeat1", "s3-predfeatlat2"]
 extra_args = ["-f", "vf/vf000_constant", "--lambda", "1000", "--folds", "8", "--solver", "lapack"]
 
+
+# Night blend lab follow-up (2026-12-18, user): the two split_1 recipes the night run did not finish on split_3.
+[jobs."fwlsb57k8v0"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["fwls57", "vf0_all"]
+seeds = [1]
+inputs_from = ["vfeat1", "s3-vfeat0", "predfeat"]
+extra_args = ["--lambda", "3000", "--folds", "8", "--solver", "lapack"]
+
+[jobs."gbr3rk4"]
+jobtype = "gbmblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["vf1_core", "lattx"]
+seeds = [1]
+inputs_from = ["vfeat1", "predfeatlat", "fwls46k8"]
+extra_args = ["--cv", "std", "--folds", "4", "--resid", "fwls46k8-s1"]

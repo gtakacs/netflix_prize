@@ -23,7 +23,7 @@
 # column a pipeline-4.toml job): quiz 0.855280 with split_2 -> 0.855282 with split_4 (--from runs).
 # 2026-12-18: the night blend lab's columns (blend recipes borrowed across splits: split_2's fwls5 / fwls38 /
 # fwls3 / fwls4 on split_1 and split_3, split_1's fwls46k8 / latent fwls / gbr3rk4 / vfeat0 fwls on split_3
-# and split_4): quiz 0.855282 -> 0.855076.
+# and split_4): quiz 0.855282 -> 0.855076; + split_3's fwlsb57k8v0 and gbr3rk4: -> 0.855056.
 [[ensemble]]
 name        = "cross1"
 default     = true
@@ -66,11 +66,11 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 "3/other" = { quiz = 0.873464 }
 "3/gbmblend" = { quiz = 0.860124 }
 "3/mlpblend" = { quiz = 0.858371 }
-"3/fwlsblend" = { quiz = 0.856650 }
+"3/fwlsblend" = { quiz = 0.856576 }
 "1/*" = { quiz = 0.857028 }
 "4/*" = { quiz = 0.856902 }
-"3/*" = { quiz = 0.856436 }
-ensemble = { quiz = 0.855076 }
+"3/*" = { quiz = 0.856370 }
+ensemble = { quiz = 0.855056 }
 
 # Split_4 only, fitted on the probe_4 labels (2026-12-17): split_4's 136 base columns, its first-level blends
 # (split_1's recipe + split_2's fwls / latent recipes) and the 2 stacked blends.
@@ -133,8 +133,8 @@ nn = { probe = 0.871735, quiz = 0.870303 }
 other = { probe = 0.875873, quiz = 0.873686 }
 gbmblend = { probe = 0.862112, quiz = 0.860185 }
 mlpblend = { probe = 0.860378, quiz = 0.858413 }
-fwlsblend = { probe = 0.858178, quiz = 0.856685 }
-ensemble = { probe = 0.857986, quiz = 0.856642 }
+fwlsblend = { probe = 0.858093, quiz = 0.856615 }
+ensemble = { probe = 0.857899, quiz = 0.856581 }
 
 # Split_1 only, fitted on the probe labels: the single-split bench of split_1 (the old split's
 # train / probe, rebuilt as pipeline-1.toml jobs): the base columns (154 since 2026-11-19), their 20 blends and the

@@ -259,6 +259,7 @@ fwlsblend_part2 = [
 # usable only via -g/--groups.
 # Night blend lab of 2026-12-18 (user; preds_lab/nightbx): split_2's fwls recipes (fwls5, fwls38k16 / k8 on the base + gbm / mlp
 # blends, fwls3, fwls4) and split_1's fwls46k8 and latent-context fwls on split_3's base.
+# 2026-12-18: + split_1's fwlsb57k8v0 (vfeat0 context) and gbr3rk4 (gbm on the fwls46k8 residual).
 fwlsblend_part3 = [
     "fwls5-s1",
     "fwls38k16-s2",
@@ -270,6 +271,8 @@ fwlsblend_part3 = [
     "fwlsb57txk8-s1",
     "fwlslrbmk8-s1",
     "fwlslasik8-s1",
+    "fwlsb57k8v0-s1",
+    "gbr3rk4-s1",
 ]
 
 [meta]
