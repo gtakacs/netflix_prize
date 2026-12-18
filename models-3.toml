@@ -257,8 +257,23 @@ fwlsblend_part2 = [
 
 # Meta-groups: named unions of group (or other meta) names,
 # usable only via -g/--groups.
+# Night blend lab of 2026-12-18 (user; preds_lab/nightbx): split_2's fwls recipes (fwls5, fwls38k16 / k8 on the base + gbm / mlp
+# blends, fwls3, fwls4) and split_1's fwls46k8 and latent-context fwls on split_3's base.
+fwlsblend_part3 = [
+    "fwls5-s1",
+    "fwls38k16-s2",
+    "fwls38k8-s1",
+    "fwls3-s1",
+    "fwls4-s1",
+    "fwls46k8-s1",
+    "fwlssnmfk8-s1",
+    "fwlsb57txk8-s1",
+    "fwlslrbmk8-s1",
+    "fwlslasik8-s1",
+]
+
 [meta]
 nn = ["nn_part1", "nn_part2"]
 gbmblend = ["gbmblend_part1", "gbmblend_part2", "gbmblend_part3", "gbmblend_part4"]
 mlpblend = ["mlpblend_part1", "mlpblend_part2", "mlpblend_part3", "mlpblend_part4"]
-fwlsblend = ["fwlsblend_part1", "fwlsblend_part2"]
+fwlsblend = ["fwlsblend_part1", "fwlsblend_part2", "fwlsblend_part3"]

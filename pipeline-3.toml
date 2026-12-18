@@ -1629,3 +1629,113 @@ jobtype = "gbmblend"
 groups = ["tx", "rbm", "nn", "other"]
 voting = ["subset1", "subset2", "subset3", "subset4"]
 seeds = [1]
+
+# --- Night blend lab of 2026-12-18 (user; preds_lab/nightbx): recipes borrowed across splits ---
+# New blend columns, run first as lab commands (preds_lab/nightbx/night.sh, same arguments) and adopted as is.
+# fwls5 / fwls38k16 / fwls38k8 / fwls3 / fwls4: split_2's recipes (fwls5: the split's base x split_2's fwls5 context;
+# fwls4: vf000_constant + the split's best tx column). fwls46k8 / latent fwls / gbr3rk4 / fwlsb57k8v0: split_1's.
+
+[jobs."s3-mf16lat"]
+inputs_from = ["ingest", "split_3"]
+inputs = ["src/bin/fit.rs"]
+outputs = ["{preds}/{name}.{pr}.npy", "{preds}/{name}.out", "{preds}/{name}.ufeat.{tr}.npy", "{preds}/{name}.ifeat.{tr}.npy"]
+cmd = "cargo build --release --bin fit && OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 EPOCHS=20 F=16 IFEAT=1 UFEAT=1 ./target/release/fit misc {name} -p pipeline-3.toml --preds {preds}"
+
+[jobs."s3-asym-16lat"]
+inputs_from = ["ingest", "split_3"]
+inputs = ["src/bin/fit.rs"]
+outputs = ["{preds}/{name}.{pr}.npy", "{preds}/{name}.out", "{preds}/{name}.ufeat.{tr}.npy", "{preds}/{name}.ifeat.{tr}.npy"]
+cmd = "cargo build --release --bin fit && OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 EPOCHS=10 IFEAT=1 UFEAT=1 ./target/release/fit misc {name} -p pipeline-3.toml --preds {preds}"
+
+[jobs."s3-predfeatlat2"]
+inputs_from = ["ingest", "s3-mf16lat", "s3-asym-16lat"]
+inputs = ["src/bin/predfeat.rs"]
+outputs = ["{preds}/lat/s3-asym-16lat.i00.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i00.{pr}.npy", "{preds}/lat/s3-asym-16lat.i01.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i01.{pr}.npy", "{preds}/lat/s3-asym-16lat.i02.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i02.{pr}.npy", "{preds}/lat/s3-asym-16lat.i03.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i03.{pr}.npy", "{preds}/lat/s3-asym-16lat.i04.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i04.{pr}.npy", "{preds}/lat/s3-asym-16lat.i05.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i05.{pr}.npy", "{preds}/lat/s3-asym-16lat.i06.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i06.{pr}.npy", "{preds}/lat/s3-asym-16lat.i07.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i07.{pr}.npy", "{preds}/lat/s3-asym-16lat.i08.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i08.{pr}.npy", "{preds}/lat/s3-asym-16lat.i09.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i09.{pr}.npy", "{preds}/lat/s3-asym-16lat.i10.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i10.{pr}.npy", "{preds}/lat/s3-asym-16lat.i11.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i11.{pr}.npy", "{preds}/lat/s3-asym-16lat.i12.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i12.{pr}.npy", "{preds}/lat/s3-asym-16lat.i13.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i13.{pr}.npy", "{preds}/lat/s3-asym-16lat.i14.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i14.{pr}.npy", "{preds}/lat/s3-asym-16lat.i15.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.i15.{pr}.npy", "{preds}/lat/s3-asym-16lat.u00.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u00.{pr}.npy", "{preds}/lat/s3-asym-16lat.u01.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u01.{pr}.npy", "{preds}/lat/s3-asym-16lat.u02.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u02.{pr}.npy", "{preds}/lat/s3-asym-16lat.u03.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u03.{pr}.npy", "{preds}/lat/s3-asym-16lat.u04.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u04.{pr}.npy", "{preds}/lat/s3-asym-16lat.u05.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u05.{pr}.npy", "{preds}/lat/s3-asym-16lat.u06.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u06.{pr}.npy", "{preds}/lat/s3-asym-16lat.u07.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u07.{pr}.npy", "{preds}/lat/s3-asym-16lat.u08.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u08.{pr}.npy", "{preds}/lat/s3-asym-16lat.u09.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u09.{pr}.npy", "{preds}/lat/s3-asym-16lat.u10.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u10.{pr}.npy", "{preds}/lat/s3-asym-16lat.u11.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u11.{pr}.npy", "{preds}/lat/s3-asym-16lat.u12.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u12.{pr}.npy", "{preds}/lat/s3-asym-16lat.u13.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u13.{pr}.npy", "{preds}/lat/s3-asym-16lat.u14.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u14.{pr}.npy", "{preds}/lat/s3-asym-16lat.u15.{fulltrain_pr}.npy", "{preds}/lat/s3-asym-16lat.u15.{pr}.npy", "{preds}/lat/s3-mf16lat.i00.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i00.{pr}.npy", "{preds}/lat/s3-mf16lat.i01.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i01.{pr}.npy", "{preds}/lat/s3-mf16lat.i02.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i02.{pr}.npy", "{preds}/lat/s3-mf16lat.i03.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i03.{pr}.npy", "{preds}/lat/s3-mf16lat.i04.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i04.{pr}.npy", "{preds}/lat/s3-mf16lat.i05.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i05.{pr}.npy", "{preds}/lat/s3-mf16lat.i06.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i06.{pr}.npy", "{preds}/lat/s3-mf16lat.i07.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i07.{pr}.npy", "{preds}/lat/s3-mf16lat.i08.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i08.{pr}.npy", "{preds}/lat/s3-mf16lat.i09.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i09.{pr}.npy", "{preds}/lat/s3-mf16lat.i10.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i10.{pr}.npy", "{preds}/lat/s3-mf16lat.i11.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i11.{pr}.npy", "{preds}/lat/s3-mf16lat.i12.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i12.{pr}.npy", "{preds}/lat/s3-mf16lat.i13.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i13.{pr}.npy", "{preds}/lat/s3-mf16lat.i14.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i14.{pr}.npy", "{preds}/lat/s3-mf16lat.i15.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.i15.{pr}.npy", "{preds}/lat/s3-mf16lat.u00.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u00.{pr}.npy", "{preds}/lat/s3-mf16lat.u01.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u01.{pr}.npy", "{preds}/lat/s3-mf16lat.u02.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u02.{pr}.npy", "{preds}/lat/s3-mf16lat.u03.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u03.{pr}.npy", "{preds}/lat/s3-mf16lat.u04.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u04.{pr}.npy", "{preds}/lat/s3-mf16lat.u05.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u05.{pr}.npy", "{preds}/lat/s3-mf16lat.u06.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u06.{pr}.npy", "{preds}/lat/s3-mf16lat.u07.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u07.{pr}.npy", "{preds}/lat/s3-mf16lat.u08.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u08.{pr}.npy", "{preds}/lat/s3-mf16lat.u09.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u09.{pr}.npy", "{preds}/lat/s3-mf16lat.u10.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u10.{pr}.npy", "{preds}/lat/s3-mf16lat.u11.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u11.{pr}.npy", "{preds}/lat/s3-mf16lat.u12.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u12.{pr}.npy", "{preds}/lat/s3-mf16lat.u13.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u13.{pr}.npy", "{preds}/lat/s3-mf16lat.u14.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u14.{pr}.npy", "{preds}/lat/s3-mf16lat.u15.{fulltrain_pr}.npy", "{preds}/lat/s3-mf16lat.u15.{pr}.npy"]
+cmd = "cargo build --release --bin predfeat && ./target/release/predfeat -p pipeline-3.toml --latent-users s3-mf16lat --latent-items s3-mf16lat && ./target/release/predfeat -p pipeline-3.toml --latent-users s3-asym-16lat --latent-items s3-asym-16lat"
+
+[jobs."s3-vfeat0"]
+jobtype = "vfeat"
+voting = ["vf0_all"]
+inputs = ["src/bin/fit.rs", "src/vfeat0.rs"]
+cmd = "cargo build --release --bin fit && RAYON_NUM_THREADS=16 ./target/release/fit vfeat0 {name} -p pipeline-3.toml --preds {preds}"
+
+[jobs."fwls5"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["fwls5"]
+seeds = [1]
+inputs_from = ["vfeat1"]
+extra_args = ["--lambda", "100", "--in-clip", "0,6"]
+
+[jobs."fwls38k16"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend"]
+voting = ["fwls38"]
+seeds = [2]
+inputs_from = ["vfeat1", "predfeat", "gbr2x", "gbc2x", "gbr4x", "gbc2k4", "gbc2lk4", "mlpr2x", "mlpc3x", "mlpr2o", "mlpc3o", "mlpr3x", "mlpr3k4", "mlpr3vk4", "mlpr3lk4", "mlpr3lak4"]
+extra_args = ["--lambda", "10000", "--folds", "16", "--solver", "lapack"]
+
+[jobs."fwls38k8"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend"]
+voting = ["fwls38"]
+seeds = [1]
+inputs_from = ["vfeat1", "predfeat", "gbr2x", "gbc2x", "gbr4x", "gbc2k4", "gbc2lk4", "mlpr2x", "mlpc3x", "mlpr2o", "mlpc3o", "mlpr3x", "mlpr3k4", "mlpr3vk4", "mlpr3lk4", "mlpr3lak4"]
+extra_args = ["--lambda", "10000", "--folds", "8", "--solver", "lapack"]
+
+[jobs."fwls3"]
+jobtype = "fwlsblend"
+groups = ["tx"]
+voting = ["all"]
+seeds = [1]
+inputs_from = ["vfeat1"]
+extra_args = ["--lambda", "50"]
+
+[jobs."fwls4"]
+jobtype = "fwlsblend"
+models_manual = ["vf/vf000_constant", "s3-tx300x5__nlpp__knn3"]
+voting = ["all"]
+seeds = [1]
+inputs_from = ["vfeat1"]
+extra_args = ["--lambda", "50"]
+
+[jobs."fwls46k8"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["fwls46"]
+seeds = [1]
+inputs_from = ["vfeat1", "s3-vfeat0"]
+extra_args = ["--lambda", "1000", "--folds", "8", "--solver", "lapack"]
+
+[jobs."fwlssnmfk8"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["latmf"]
+seeds = [1]
+inputs_from = ["vfeat1", "s3-predfeatlat2"]
+extra_args = ["-f", "vf/vf000_constant", "--lambda", "1000", "--folds", "8", "--solver", "lapack"]
+
+[jobs."fwlsb57txk8"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["fwls57", "lattx"]
+seeds = [1]
+inputs_from = ["vfeat1", "predfeatlat"]
+extra_args = ["--lambda", "3000", "--folds", "8", "--solver", "lapack"]
+
+[jobs."fwlslrbmk8"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["latrbm"]
+seeds = [1]
+inputs_from = ["vfeat1", "predfeatlat"]
+extra_args = ["-f", "vf/vf000_constant", "--lambda", "1000", "--folds", "8", "--solver", "lapack"]
+
+[jobs."fwlslasik8"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["latasymi"]
+seeds = [1]
+inputs_from = ["vfeat1", "s3-predfeatlat2"]
+extra_args = ["-f", "vf/vf000_constant", "--lambda", "1000", "--folds", "8", "--solver", "lapack"]
+

@@ -177,12 +177,20 @@ fwlsblend = [
     "s4-fwls38k16-s2",
     "s4-fwls3-s1",
     "s4-fwls4-s1",
+    # night blend lab 2026-12-18: split_1's fwls46k8, latent-context fwls and the vfeat0 fwlsb57k8v0
+    "s4-fwls46k8-s1",
+    "s4-fwlssnmfk8-s1",
+    "s4-fwlsb57txk8-s1",
+    "s4-fwlslrbmk8-s1",
+    "s4-fwlslasik8-s1",
+    "s4-fwlsb57k8v0-s1",
 ]
 
 # Second level: fwls on the base + the gbm / mlp blends.
 stackblend = [
     "s4-fwls15k4-s1",
     "s4-fwls33k16-s2",
+    "s4-gbr3rk4-s1",   # night blend lab 2026-12-18: gbm on the residual of s4-fwls46k8
 ]
 
 # --- split_2 model groups mapped to split_4 (2026-12-16, user; same mapping as voting-4.toml), for the

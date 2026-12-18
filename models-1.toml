@@ -188,6 +188,9 @@ stackblend = [
     "fwls15k4-s1",
     "fwls33k16-s2",
     "gbr3rk4-s1",
+    # night blend lab 2026-12-18: split_2's fwls38 recipe on the base + the gbm / mlp blends
+    "fwls38k16-s2",
+    "fwls38k8-s1",
 ]
 
 # --- Base additions of 2026-11-15 (_part2) ---
@@ -651,6 +654,13 @@ aux_snap = [
     "s1-tsvdx5-p200_ep31",
 ]
 
+# Night blend lab of 2026-12-18 (user; preds_lab/nightbx): split_2's fwls5 / fwls3 / fwls4 recipes on split_1's base.
+fwlsblend_part5 = [
+    "fwls5-s1",
+    "fwls3-s1",
+    "fwls4-s1",
+]
+
 [meta]
 all = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend", "stackblend"]
 tx = ["tx_part1", "tx_part2", "tx_part3"]
@@ -659,4 +669,4 @@ nn = ["nn_part1", "nn_part2"]
 other = ["other_part1", "other_part2"]
 gbmblend = ["gbmblend_part1", "gbmblend_part2"]
 mlpblend = ["mlpblend_part1", "mlpblend_part2"]
-fwlsblend = ["fwlsblend_part1", "fwlsblend_part3", "fwlsblend_part4"]
+fwlsblend = ["fwlsblend_part1", "fwlsblend_part3", "fwlsblend_part4", "fwlsblend_part5"]

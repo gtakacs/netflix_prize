@@ -1843,3 +1843,49 @@ extra_args = ["s1-txseq-zb1", "s1-txseq-zb2", "s1-txseq-zb3", "s1-txseq-zb4", "s
 jobtype = "predavg"
 inputs_from = ["s1-txseq-e3yr0s42", "s1-txseq-e3yr0s43", "s1-txseq-e3yr0s44"]
 extra_args = ["s1-txseq-e3yr0s42", "s1-txseq-e3yr0s43", "s1-txseq-e3yr0s44"]
+
+# --- Night blend lab of 2026-12-18 (user; preds_lab/nightbx): recipes borrowed across splits ---
+# New blend columns, run first as lab commands (preds_lab/nightbx/night.sh, same arguments) and adopted as is.
+# fwls5 / fwls38k16 / fwls38k8 / fwls3 / fwls4: split_2's recipes (fwls5: the split's base x split_2's fwls5 context;
+# fwls4: vf000_constant + the split's best tx column). fwls46k8 / latent fwls / gbr3rk4 / fwlsb57k8v0: split_1's.
+
+[jobs."fwls5"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["fwls5"]
+seeds = [1]
+inputs_from = ["s1-vfeat1"]
+extra_args = ["--lambda", "100", "--in-clip", "0,6"]
+
+[jobs."fwls38k16"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend"]
+voting = ["fwls38"]
+seeds = [2]
+inputs_from = ["s1-vfeat1", "s1-predfeat", "gbc2k4", "gbc2k4o", "gbc2lk4", "gbc2lmk4", "gbc2luk4", "mlpr3k4", "mlpr3k4v0", "mlpr3vk4", "mlpr3lak4", "mlpr3lk4", "mlpr3lmk4", "mlpr3luk4"]
+extra_args = ["--lambda", "10000", "--folds", "16", "--solver", "lapack"]
+
+[jobs."fwls38k8"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend"]
+voting = ["fwls38"]
+seeds = [1]
+inputs_from = ["s1-vfeat1", "s1-predfeat", "gbc2k4", "gbc2k4o", "gbc2lk4", "gbc2lmk4", "gbc2luk4", "mlpr3k4", "mlpr3k4v0", "mlpr3vk4", "mlpr3lak4", "mlpr3lk4", "mlpr3lmk4", "mlpr3luk4"]
+extra_args = ["--lambda", "10000", "--folds", "8", "--solver", "lapack"]
+
+[jobs."fwls3"]
+jobtype = "fwlsblend"
+groups = ["tx"]
+voting = ["vf1_all"]
+seeds = [1]
+inputs_from = ["s1-vfeat1"]
+extra_args = ["--lambda", "50"]
+
+[jobs."fwls4"]
+jobtype = "fwlsblend"
+models_manual = ["vf/vf000_constant", "s1-bk4-p200__nlpp__knn3"]
+voting = ["vf1_all"]
+seeds = [1]
+inputs_from = ["s1-vfeat1"]
+extra_args = ["--lambda", "50"]
+

@@ -46,7 +46,7 @@ different probe set from the training ratings, and all of them share the final
 
 The `qual` predictions are the Netflix qualifying set, and they are what a
 submission would be built from. The headline blend, `cross1`, combines
-split_1, split_4 and split_3 on the quiz half of qual (quiz RMSE 0.855282).
+split_1, split_4 and split_3 on the quiz half of qual (quiz RMSE 0.855076).
 
 split_4 replaced split_2 (`preds_2`, `pipeline-2.toml`) in `cross1` on 2026-12-17.
 The two hold the same ratings, but split_2's train was not sorted by date within a
