@@ -68,8 +68,8 @@ blending, can be tried straight away:
 
 ```
 cargo build --release --bin preds
-./target/release/preds pull --ensemble cross1      # 6.6 GB, what the reference check reads
-./target/release/preds pull                        # everything, ~33 GB
+./target/release/preds pull --ensemble cross1      # 6.5 GB, what the reference check reads
+./target/release/preds pull                        # everything, ~37 GB
 ```
 
 `--ensemble NAME` fetches exactly the columns a stored blend of `ensembles.toml`
