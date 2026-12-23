@@ -17,6 +17,7 @@
 //   dnn      the dnn (embedding MLP + MF branch)
 //   nade     CF-NADE
 //   gru      the GRU model (rating GRU + day-level NSVD1 GRU, src/gru.rs)
+//   tfm      the transformer sequence model (lab; the GRU model with one attention block, src/tfm.rs)
 //   nbstats  item-item sim matrices for the knn-<tag> and kimp-<tag> chain stages
 //   vfeat0   the old split's voting features that vfeat1 does not reproduce
 //   vfeat1   the voting features
@@ -33,7 +34,7 @@
 
 const SUBCOMMANDS: &[(&str, fn())] = &[
     ("tx", tx), ("rbm", rbm), ("misc", misc), ("chain", chain), ("attn", attn),
-    ("dnn", dnn), ("nade", nade), ("gru", gru), ("nbstats", nbstats), ("vfeat0", vfeat0), ("vfeat1", vfeat1), ("integ", integ),
+    ("dnn", dnn), ("nade", nade), ("gru", gru), ("tfm", tfm), ("nbstats", nbstats), ("vfeat0", vfeat0), ("vfeat1", vfeat1), ("integ", integ),
     ("paropt", paropt),
 ];
 
@@ -914,6 +915,24 @@ fn gru() {
     let cfg = gru::config(&args, ev("NHID_D", 1usize) != 0);
     let split = args.split();
     gru::run(cfg, &args, split, "fit gru");
+}
+
+// ----------------------------------------------------------------------------
+// tfm
+// ----------------------------------------------------------------------------
+// The transformer sequence model (src/tfm.rs, lab): gru.rs's model with the rating GRU replaced by
+// one target-aware attention block over the user's last W training ratings. Knobs are read by
+// tfm::config (D, NHEAD, W, FFN, NFEAT, BLOCK, BATCH, NWORK, LR_T, WARMUP, EPOCHS, AVG_START, CE, ...;
+// see src/tfm.rs). Deterministic for any RAYON_NUM_THREADS (a function of SEED and NWORK).
+//
+//   RAYON_NUM_THREADS=16 D=32 NHEAD=4 W=64 EPOCHS=3 ./target/release/fit tfm lab-tfm-d32w64 -p pipeline-3.toml
+
+fn tfm() {
+    use netflix_prize::{tfm, lab::LabArgs};
+    let args = LabArgs::parse();
+    let cfg = tfm::config(&args);
+    let split = args.split();
+    tfm::run(cfg, &args, split, "fit tfm");
 }
 
 // ----------------------------------------------------------------------------

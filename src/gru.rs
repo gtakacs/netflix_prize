@@ -62,6 +62,8 @@
 //   <name>-mf (q_i · p_u) and <name>-gru (w_b·h + v_b·g + q_i·(O h + P g), the GRUs' correction), on
 //   both phases; they sum to the column. Output only, as SAVE_EPOCHS.
 // * PAR_PHASES=1 (needs EPOCHS) runs both phases at once, RAYON_NUM_THREADS threads each.
+// * QUAL_ONLY=1 (needs --final and EPOCHS) runs only the fulltrain -> qual phase (the probe column of an
+//   earlier run with the same settings is left as it is).
 // * Fixed-size blocks in the state pass, so the states do not depend on the thread count either.
 // * Knobs: the caller's environment, then (lab-gru only) the job preset, then the default.
 //
@@ -83,7 +85,7 @@ use std::sync::Arc;
 static PRESET: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
 
 /// Knob lookup: the environment, then the job preset, then `default`.
-fn ev<T: std::str::FromStr>(key: &str, default: T) -> T {
+pub(crate) fn ev<T: std::str::FromStr>(key: &str, default: T) -> T {
     if let Some(v) = std::env::var(key).ok().and_then(|v| v.parse().ok()) { return v; }
     if let Some(p) = PRESET.get() {
         if let Some(v) = p.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.parse().ok()) { return v; }
@@ -95,7 +97,7 @@ fn ev<T: std::str::FromStr>(key: &str, default: T) -> T {
 pub fn set_preset(kv: Vec<(String, String)>) { let _ = PRESET.set(kv); }
 
 /// Whether the knob is set (environment or preset).
-fn has_knob(key: &str) -> bool {
+pub(crate) fn has_knob(key: &str) -> bool {
     std::env::var(key).is_ok() || PRESET.get().is_some_and(|p| p.iter().any(|(k, _)| k == key))
 }
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
@@ -110,11 +112,11 @@ static GN_BAD: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 thread_local! {
     /// Phase (1|2) the current thread works for when PAR_PHASES=1 runs both phases at once, else 0:
     /// keeps the diagnostic counters above (indexed by it) and the epoch log lines apart.
-    static PHASE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PHASE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
-fn ph() -> usize { PHASE.with(|c| c.get()) }
-fn ptag() -> &'static str { ["", "[phase 1] ", "[phase 2] "][ph()] }
-static DAY_SORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn ph() -> usize { PHASE.with(|c| c.get()) }
+pub(crate) fn ptag() -> &'static str { ["", "[phase 1] ", "[phase 2] "][ph()] }
+pub(crate) static DAY_SORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static ROWS_VALID: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static ROWS_TOTAL: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// Per-epoch maxima (f32 bits, non-negative so the integer order is the float order; NaN > inf):
@@ -128,7 +130,7 @@ static QUAL: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
 /// CE: running training cross-entropy (micro-nats) and row count, per phase (lab-gru2ce).
 static CE_SUM: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static CE_CNT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
-const NC: usize = 5; // CE classes (ratings 1..5); the head has K = n_class <= NC outputs
+pub(crate) const NC: usize = 5; // CE classes (ratings 1..5); the head has K = n_class <= NC outputs
 
 const NONE: usize = usize::MAX;
 /// Users per block of the state pass.
@@ -256,7 +258,7 @@ impl DLayout {
 #[inline] fn sigm(x: f32) -> f32 { 1.0 / (1.0 + (-x).exp()) }
 
 /// lab-gru2ce's softmax over the 5 classes.
-fn softmax5(z: [f32; NC]) -> [f32; NC] {
+pub(crate) fn softmax5(z: [f32; NC]) -> [f32; NC] {
     let m = z.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
     let mut p = [0.0f32; NC];
     let mut s = 0.0f32;
@@ -267,14 +269,14 @@ fn softmax5(z: [f32; NC]) -> [f32; NC] {
 
 /// lab-gru2ce's CE loss: -ln softmax(z)_c (log-sum-exp form).
 #[inline]
-fn ce_loss(z: &[f32; NC], c: usize) -> f64 {
+pub(crate) fn ce_loss(z: &[f32; NC], c: usize) -> f64 {
     let m = z.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b as f64));
     let lse = m + z.iter().map(|&v| (v as f64 - m).exp()).sum::<f64>().ln();
     lse - z[c] as f64
 }
 
 /// The class of a rating (0..5).
-#[inline] fn rclass(r: i8) -> usize { (r as usize).clamp(1, 5) - 1 }
+#[inline] pub(crate) fn rclass(r: i8) -> usize { (r as usize).clamp(1, 5) - 1 }
 
 #[inline]
 fn gap_feat(day: i16, prev: Option<i16>) -> f32 {
@@ -284,14 +286,32 @@ fn gap_feat(day: i16, prev: Option<i16>) -> f32 {
     }
 }
 
+/// Ratings tr[start..end] of one user in date order; within a day shuffled, or with DAY_SORT=1 sorted
+/// by movie id. Shared with src/tfm.rs.
+pub(crate) fn user_order(order: &mut Vec<usize>, dates: &[i16], items: &[i32], start: usize, end: usize, rng: &mut StdRng) {
+    order.clear();
+    order.extend(start..end);
+    let mut a = 0;
+    while a < order.len() {
+        let mut b = a + 1;
+        while b < order.len() && dates[order[b]] == dates[order[a]] { b += 1; }
+        if DAY_SORT.load(Ordering::Relaxed) {
+            order[a..b].sort_unstable_by_key(|&t| items[t]);
+        } else {
+            order[a..b].shuffle(rng);
+        }
+        a = b;
+    }
+}
+
 #[inline]
-fn user_rng(seed: u64, epoch: usize, u: usize) -> StdRng {
+pub(crate) fn user_rng(seed: u64, epoch: usize, u: usize) -> StdRng {
     StdRng::seed_from_u64(seed ^ (epoch as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (u as u64).wrapping_mul(0xD1B5_4A32_D192_ED03))
 }
 
 /// Dot product with 8 independent accumulators (vectorisable).
 #[inline(always)]
-fn dot(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
     let (a, b) = (&a[..n], &b[..n]);
     let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
@@ -307,7 +327,7 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 
 /// y += alpha * x
 #[inline(always)]
-fn axpy(y: &mut [f32], alpha: f32, x: &[f32]) {
+pub(crate) fn axpy(y: &mut [f32], alpha: f32, x: &[f32]) {
     for (y, x) in y.iter_mut().zip(x) { *y += alpha * *x; }
 }
 
@@ -315,7 +335,7 @@ fn axpy(y: &mut [f32], alpha: f32, x: &[f32]) {
 /// for A and B (so transposes are free) and row-major C with row stride rsc.
 #[allow(clippy::too_many_arguments)]
 #[inline]
-fn gemm(m: usize, k: usize, n: usize, alpha: f32,
+pub(crate) fn gemm(m: usize, k: usize, n: usize, alpha: f32,
         a: &[f32], rsa: usize, csa: usize,
         b: &[f32], rsb: usize, csb: usize,
         beta: f32, c: &mut [f32], rsc: usize) {
@@ -603,21 +623,9 @@ impl GruModel {
         [bias, mf, gru]
     }
 
-    /// Ratings of one user in date order; within a day shuffled, or with DAY_SORT=1 sorted by movie id.
+    /// Ratings of one user in date order (see the free `user_order`).
     fn user_order(order: &mut Vec<usize>, dates: &[i16], items: &[i32], start: usize, end: usize, rng: &mut StdRng) {
-        order.clear();
-        order.extend(start..end);
-        let mut a = 0;
-        while a < order.len() {
-            let mut b = a + 1;
-            while b < order.len() && dates[order[b]] == dates[order[a]] { b += 1; }
-            if DAY_SORT.load(Ordering::Relaxed) {
-                order[a..b].sort_unstable_by_key(|&t| items[t]);
-            } else {
-                order[a..b].shuffle(rng);
-            }
-            a = b;
-        }
+        user_order(order, dates, items, start, end, rng);
     }
 
     /// SGD/Adam step on all shared weights (rating and day part) with the gradient in `dw`.
@@ -1891,8 +1899,47 @@ fn flush_log() {
     }
 }
 
+/// What the shared phase drivers (`run_model`, phase1, phase2) need from a sequence model: the GRU
+/// here and the transformer of src/tfm.rs.
+pub(crate) trait SeqModel: Regressor + Sync + Sized where Self::Config: Send + Sync {
+    /// Log lines after the config dump (training scheme, ...).
+    fn log_scheme(cfg: &Self::Config);
+    /// K head outputs (1 = squared, NC = CE).
+    fn n_class(cfg: &Self::Config) -> usize;
+    fn with_epochs(cfg: Self::Config, n: usize) -> Self::Config;
+    fn epochs_of(cfg: &Self::Config) -> usize;
+    fn seed(cfg: &Self::Config) -> u64;
+    /// The prediction states of `pr`'s rows (after training, before predicting).
+    fn compute_states(&mut self, tr: &Dataset, pr: &MaskedDataset, seed: u64);
+    /// RAW_CURVE: RMSE of the live (non-averaged) params; None while no average exists.
+    fn raw_rmse(&mut self, tr: &Dataset, prm: &MaskedDataset, pr: &Dataset, seed: u64) -> Option<f64>;
+    /// CLASS_COLS=1 (CE): P(r=1)..P(r=4) per row as 1 + 4 p_k.
+    fn class_cols(&self, ds: &Dataset) -> Vec<ndarray::Array1<f32>>;
+}
+
+impl SeqModel for GruModel {
+    fn log_scheme(cfg: &GruConfig) {
+        teeln!("training: {}", if cfg.n_work > 0 {
+            format!("sync, {} workers, merge {} (deterministic)", cfg.n_work, match cfg.merge_pow { p if p == 0.0 => "sum".to_string(), p if p == 1.0 => "mean".to_string(), p => format!("sum / k^{p}") })
+        } else { "hogwild (HOGWILD=1; not reproducible with more than one thread)".to_string() });
+        teeln!("same-day order: {}", if DAY_SORT.load(Ordering::Relaxed) { "movie id (DAY_SORT=1)" } else { "shuffled" });
+    }
+    fn n_class(cfg: &GruConfig) -> usize { cfg.n_class }
+    fn with_epochs(mut cfg: GruConfig, n: usize) -> GruConfig { cfg.n_epochs = n; cfg }
+    fn epochs_of(cfg: &GruConfig) -> usize { cfg.n_epochs }
+    fn seed(cfg: &GruConfig) -> u64 { cfg.seed }
+    fn compute_states(&mut self, tr: &Dataset, pr: &MaskedDataset, seed: u64) { GruModel::compute_states(self, tr, pr, seed) }
+    fn raw_rmse(&mut self, tr: &Dataset, prm: &MaskedDataset, pr: &Dataset, seed: u64) -> Option<f64> { GruModel::raw_rmse(self, tr, prm, pr, seed) }
+    fn class_cols(&self, ds: &Dataset) -> Vec<ndarray::Array1<f32>> { GruModel::class_cols(self, ds) }
+}
+
 /// Both phases (phase 2 with --final); `prog` names the caller in the log (e.g. "fit gru").
 pub fn run(cfg: GruConfig, args: &LabArgs, split: Split, prog: &str) {
+    run_model::<GruModel>(cfg, args, split, prog);
+}
+
+/// Both phases of model M (phase 2 with --final).
+pub(crate) fn run_model<M: SeqModel>(cfg: M::Config, args: &LabArgs, split: Split, prog: &str) where M::Config: Send + Sync {
     let _ = QUAL.set((split.fulltrain_pr.to_string(), split.preds_dir.to_string()));
     let dir = split.preds_dir;
     *crate::LOG_FILE.lock().unwrap() = Some(std::io::BufWriter::new(
@@ -1904,18 +1951,15 @@ pub fn run(cfg: GruConfig, args: &LabArgs, split: Split, prog: &str) {
         teeln!("preset: {}", s.join(" "));
     }
     teeln!("{cfg:?}");
-    teeln!("training: {}", if cfg.n_work > 0 {
-        format!("sync, {} workers, merge {} (deterministic)", cfg.n_work, match cfg.merge_pow { p if p == 0.0 => "sum".to_string(), p if p == 1.0 => "mean".to_string(), p => format!("sum / k^{p}") })
-    } else { "hogwild (HOGWILD=1; not reproducible with more than one thread)".to_string() });
-    teeln!("same-day order: {}", if DAY_SORT.load(Ordering::Relaxed) { "movie id (DAY_SORT=1)" } else { "shuffled" });
-    if cfg.n_class > 1 {
+    M::log_scheme(&cfg);
+    if M::n_class(&cfg) > 1 {
         assert!(args.target == "rtg", "CE=1 needs --target rtg");
         teeln!("output: CE head over ratings 1..5 (CE=1), column = Σ_k k p_k{}", if class_cols() { ", CLASS_COLS=1: also <name>-p1..p4" } else { "" });
     }
     // a smoke run trains EPOCHS (default 2), unless MIN_EPOCHS asks for the probe-based stop
     let fixed = has_knob("EPOCHS") || (args.sampled() && !has_knob("MIN_EPOCHS"));
     let (min_ep, max_ep): (usize, usize) =
-        if fixed { (cfg.n_epochs, cfg.n_epochs) } else { (ev("MIN_EPOCHS", 20), ev("MAX_EPOCHS", 100)) };
+        if fixed { let n = M::epochs_of(&cfg); (n, n) } else { (ev("MIN_EPOCHS", 20), ev("MAX_EPOCHS", 100)) };
     let patience: usize = ev("PATIENCE", 4);
     if fixed {
         teeln!("epochs: {max_ep} (fixed)");
@@ -1924,21 +1968,28 @@ pub fn run(cfg: GruConfig, args: &LabArgs, split: Split, prog: &str) {
     }
     let par = args.final_run && ev("PAR_PHASES", 0) == 1;
     assert!(!par || fixed, "PAR_PHASES=1 needs EPOCHS: with the probe-based stop phase 2 needs phase 1's epoch count");
+    // QUAL_ONLY=1 (with --final and EPOCHS): only the fulltrain -> qual phase; the probe column of an earlier
+    // phase-1 run with the same settings stays as it is (the phases are independent at a fixed epoch count).
+    let qual_only = ev("QUAL_ONLY", 0usize) == 1;
+    assert!(!qual_only || (args.final_run && fixed), "QUAL_ONLY=1 needs --final and EPOCHS");
     let (target, name) = (args.target.as_str(), args.name.as_str());
-    if par {
+    if qual_only {
+        teeln!("{} => {}: skipped (QUAL_ONLY=1)", split.tr, split.pr);
+        phase2::<M>(cfg, target, name, split, max_ep);
+    } else if par {
         let nth = rayon::current_num_threads();
         teeln!("both phases in parallel (PAR_PHASES=1), {nth} threads each");
         let ok = std::thread::scope(|s| {
-            let h1 = s.spawn(|| in_pool(1, nth, || phase1(cfg, target, name, split, fixed, min_ep, max_ep, patience)));
-            let h2 = s.spawn(|| in_pool(2, nth, || phase2(cfg, target, name, split, max_ep)));
+            let h1 = s.spawn(|| in_pool(1, nth, || phase1::<M>(cfg, target, name, split, fixed, min_ep, max_ep, patience)));
+            let h2 = s.spawn(|| in_pool(2, nth, || phase2::<M>(cfg, target, name, split, max_ep)));
             let (a, b) = (h1.join(), h2.join());
             a.is_ok() && b.is_ok()
         });
         if !ok { teeln!("FAILED (see above)"); flush_log(); std::process::exit(3); }
     } else {
-        let n = phase1(cfg, target, name, split, fixed, min_ep, max_ep, patience);
+        let n = phase1::<M>(cfg, target, name, split, fixed, min_ep, max_ep, patience);
         if args.final_run {
-            phase2(cfg, target, name, split, n);
+            phase2::<M>(cfg, target, name, split, n);
         } else {
             teeln!("{} => {}: skipped (no --final)", split.fulltrain_tr, split.fulltrain_pr);
         }
@@ -1949,16 +2000,15 @@ pub fn run(cfg: GruConfig, args: &LabArgs, split: Split, prog: &str) {
 
 /// split.tr -> split.pr; returns the number of epochs of the column written.
 #[allow(clippy::too_many_arguments)]
-fn phase1(cfg: GruConfig, target: &str, name: &str, split: Split, fixed: bool,
-          min_ep: usize, max_ep: usize, patience: usize) -> usize {
+fn phase1<M: SeqModel>(cfg: M::Config, target: &str, name: &str, split: Split, fixed: bool,
+          min_ep: usize, max_ep: usize, patience: usize) -> usize where M::Config: Send + Sync {
     let dir = split.preds_dir;
     teeln!("{}{} => {}", ptag(), split.tr, split.pr);
     let tr = Dataset::load(split.tr, target, dir);
     let pr = Dataset::load(split.pr, target, dir);
     let prm = MaskedDataset::from(&pr);
-    let mut pcfg = cfg;
-    pcfg.n_epochs = max_ep;
-    let mut model = GruModel::new(&tr, &prm, pcfg);
+    let mut model = M::new(&tr, &prm, M::with_epochs(cfg, max_ep));
+    let seed = M::seed(&cfg);
     let eval_every: usize = if fixed { ev("EVAL_EVERY", 1usize).max(1) } else { 1 };
     let (mut best, mut best_ep) = (f64::INFINITY, 0usize);
     let (mut keep, mut keep_r, mut keep_ep) = (None, f64::NAN, 0usize);
@@ -1967,13 +2017,13 @@ fn phase1(cfg: GruConfig, target: &str, name: &str, split: Split, fixed: bool,
     for epoch in 1..=max_ep {
         model.fit_epoch(&tr, &prm, epoch);
         if raw {
-            if let Some(r) = model.raw_rmse(&tr, &prm, &pr, cfg.seed ^ 0xABCD) {
+            if let Some(r) = model.raw_rmse(&tr, &prm, &pr, seed ^ 0xABCD) {
                 teeln!("{}Epoch {epoch:02} | {} RMSE {r:.5} raw (no averaging; diagnostic only)", ptag(), split.pr);
             }
         }
         if epoch % eval_every != 0 && epoch != max_ep { continue; }
         let t = std::time::Instant::now();
-        model.compute_states(&tr, &prm, cfg.seed ^ 0xABCD);
+        model.compute_states(&tr, &prm, seed ^ 0xABCD);
         let p = gen_preds_parallel(&model, &pr);
         let r = rmse_from_preds(&p, &pr);
         teeln!("{}Epoch {epoch:02} | {} RMSE {r:.5} (states + preds {:.1}s)", ptag(), split.pr, t.elapsed().as_secs_f32());
@@ -1998,16 +2048,16 @@ fn phase1(cfg: GruConfig, target: &str, name: &str, split: Split, fixed: bool,
 }
 
 /// SUBSCORES=1: also write the column's three parts, `<name>-{bias,mf,gru}.<ds>.npy` (output only).
-fn subscores() -> bool { ev("SUBSCORES", 0usize) == 1 }
+pub(crate) fn subscores() -> bool { ev("SUBSCORES", 0usize) == 1 }
 
-fn write_subscores(model: &GruModel, sub: &ndarray::Array2<f32>, dir: &str, name: &str, ds: &str) {
+fn write_subscores<M: Regressor>(model: &M, sub: &ndarray::Array2<f32>, dir: &str, name: &str, ds: &str) {
     for (j, part) in model.subscore_names().iter().enumerate() {
         ndarray_npy::write_npy(format!("{dir}/{name}-{part}.{ds}.npy"), &sub.column(j).to_owned()).unwrap();
     }
 }
 
 /// CLASS_COLS=1 (CE only): also write the column's P(r=1)..P(r=4) as `<name>-p1..p4.<ds>.npy`, 1 + 4 p_k.
-fn class_cols() -> bool { ev("CLASS_COLS", 0usize) == 1 }
+pub(crate) fn class_cols() -> bool { ev("CLASS_COLS", 0usize) == 1 }
 
 fn write_class_cols(cols: &[ndarray::Array1<f32>], dir: &str, name: &str, ds: &str) {
     for (k, col) in cols.iter().enumerate() {
@@ -2025,26 +2075,25 @@ fn save_epoch<T: ndarray_npy::WritableElement>(dir: &str, name: &str, ds: &str, 
 }
 
 /// split.fulltrain_tr -> split.fulltrain_pr for exactly `n` epochs.
-fn phase2(cfg: GruConfig, target: &str, name: &str, split: Split, n: usize) {
+fn phase2<M: SeqModel>(cfg: M::Config, target: &str, name: &str, split: Split, n: usize) where M::Config: Send + Sync {
     let dir = split.preds_dir;
     teeln!("{}{} => {} ({n} epochs)", ptag(), split.fulltrain_tr, split.fulltrain_pr);
     let tr = Dataset::load(split.fulltrain_tr, target, dir);
     let pr = Dataset::load(split.fulltrain_pr, target, dir);
     let prm = MaskedDataset::from(&pr);
-    let mut pcfg = cfg;
-    pcfg.n_epochs = n;
-    let mut model = GruModel::new(&tr, &prm, pcfg);
+    let mut model = M::new(&tr, &prm, M::with_epochs(cfg, n));
+    let seed = M::seed(&cfg);
     let curve = ev("QUIZ_CURVE", 0usize) == 1;
     for epoch in 1..=n {
         model.fit_epoch(&tr, &prm, epoch);
         if curve && ev("RAW_CURVE", 0usize) == 1 {
-            if let Some(r) = model.raw_rmse(&tr, &prm, &pr, cfg.seed ^ 0xABCD) {
+            if let Some(r) = model.raw_rmse(&tr, &prm, &pr, seed ^ 0xABCD) {
                 teeln!("{}Epoch {epoch:02} | quiz RMSE {r:.5} raw (no averaging; diagnostic only)", ptag());
             }
         }
         if (curve || save_epochs()) && epoch < n {
             let t = std::time::Instant::now();
-            model.compute_states(&tr, &prm, cfg.seed ^ 0xABCD);
+            model.compute_states(&tr, &prm, seed ^ 0xABCD);
             let p = gen_preds_parallel(&model, &pr);
             if curve {
                 let r = rmse_from_preds(&p, &pr);
@@ -2053,7 +2102,7 @@ fn phase2(cfg: GruConfig, target: &str, name: &str, split: Split, n: usize) {
             if save_epochs() { save_epoch(dir, name, split.fulltrain_pr, epoch, &p); }
         }
     }
-    model.compute_states(&tr, &prm, cfg.seed ^ 0xABCD);
+    model.compute_states(&tr, &prm, seed ^ 0xABCD);
     let p = gen_preds_parallel(&model, &pr);
     if save_epochs() { save_epoch(dir, name, split.fulltrain_pr, n, &p); }
     if curve {
