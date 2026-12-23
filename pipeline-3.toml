@@ -310,6 +310,17 @@ jobtype = "s3model"
 runner = "gru"
 env = "NFEAT=200 NHID=200 NEMB_D=100 BATCH=8 SEED=65 AVG_START=10 EPOCHS=60 MERGE=sqrt PAR_PHASES=1 LR_U=0.0015 LR_I=0.0036 LR_UB=0.003 LR_IB=0.0036 LR_E=0.001 LR_Y=0.001 LR_W=0.00025"
 
+# Transformer (2026-12-23, user; src/tfm.rs, fit tfm): the GRU head with the rating GRU replaced by attention over the
+# user's rating history: a causal self-attention layer over the rating tokens (LAYERS=2) and a target-aware
+# cross-attention block (query = target movie + date), window W=256 tokens, D=32, 4 heads, per-head relative-time
+# bias; no day part. Deterministic (16 logical workers), averaging from epoch 10, a fixed 30 epochs: no epoch picked.
+# probe_3 0.87346, quiz 0.87182 alone. Lab history: preds_lab/tfmlab (ablations), outputs of lab-tfm-l2w256-e30
+# (fit tfm, same settings; the column does not depend on the name or the thread count). ~19 h on a busy machine.
+[jobs."s3-tfm-l2w256"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=32 NHEAD=4 W=256 LAYERS=2 EPOCHS=30 AVG_START=10 PAR_PHASES=1"
+
 [jobs."s3-mf60"]
 jobtype = "s3model_base"
 runner = "misc"
