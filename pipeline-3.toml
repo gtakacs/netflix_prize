@@ -321,6 +321,21 @@ jobtype = "s3model"
 runner = "tfm"
 env = "D=32 NHEAD=4 W=256 LAYERS=2 EPOCHS=30 AVG_START=10 PAR_PHASES=1"
 
+# Transformer, tuned (2026-12-25, user): the HPO winners of preds_lab/tfmlab (screening at W=128, 12 epochs): D=48,
+# T_DECAY=0.9, REG_I / REG_U / REG_E halved; W=256, LAYERS=2. Two columns, both kept: they blend well with
+# s3-tfm-l2w256 and each other. s3-tfm-hpo18: 18 epochs, SEED=65 (probe_3 0.87355, quiz 0.87167 alone);
+# s3-tfm-hpo30: 30 epochs, seed 64 (probe_3 best at epoch 17, then overfits: quiz 0.87337 alone, but -4.9e-5
+# next to the other two). Outputs of lab-tfm-hpo18-s65 (run with SAVE_EPOCHS=1, output only) / lab-tfm-hpo-w256.
+[jobs."s3-tfm-hpo18"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=48 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=18 AVG_START=10 SEED=65 PAR_PHASES=1"
+
+[jobs."s3-tfm-hpo30"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=48 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=30 AVG_START=10 PAR_PHASES=1"
+
 [jobs."s3-mf60"]
 jobtype = "s3model_base"
 runner = "misc"
