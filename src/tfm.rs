@@ -20,14 +20,19 @@
 // pass). Every target also sees a learned null slot (key kn, value vn per head, own bias), so the
 // softmax is defined for an empty history (z is then a function of x_q and the null value).
 //
-// LAYERS=2 (default 1): a causal self-attention layer over the tokens before the cross-attention
-// block (post-LN like it): token k attends to itself and the W tokens before it in the user's order
-// (+ its own null slot), relative-time bias rb_s[h, bucket(d_k - d_k')] (own table), W_o + residual +
-// LN_a, FFN + residual + LN_b -> x'_k; the cross-attention then uses K = W_k x', V = W_v x'. x'_k is a
-// function of tokens k-W..k only, so it is the same in every block, for training targets and
-// prediction rows alike; a block therefore loads 2W tokens before its first target (the W the targets
-// see, and their W lookback), the lookback-only ones are never keys of the cross-attention. Own
-// parameters at the end of the dense vector (Adam), init as the block's (own RNG stream).
+// LAYERS=N (default 1): N - 1 stacked causal self-attention layers over the tokens before the
+// cross-attention block (post-LN like it), x^(l+1) = SelfLayer_l(x^(l)), x^(0) = x: token k attends to
+// itself and the W tokens before it in the user's order (+ the layer's null slot), relative-time bias
+// rb_l[h, bucket(d_k - d_k')] (own table per layer), W_o + residual + LN_a, FFN + residual + LN_b; the
+// cross-attention then uses K = W_k x^(N-1), V = W_v x^(N-1). x^(l)_k is a function of tokens k-lW..k
+// only, so it is the same in every block, for training targets and prediction rows alike; a block
+// therefore loads N W tokens before its first target (the W the targets see, and W lookback per self
+// layer; layer l computes the rows the layers above it can reach), the lookback-only ones are never
+// keys of the cross-attention. Cost: each self layer is about one cross-attention's work on (block +
+// up to N W) rows, and the state pass recomputes the lookback per prediction block, so time and the
+// per-block scratch grow with N (and W). Own parameters per layer at the end of the dense vector
+// (Adam, after the previous layer's), init as the block's from an own RNG stream per layer, so a model
+// with fewer layers starts the same.
 //
 // Attention. NHEAD heads of size D/NHEAD: Q = W_q x_q + b_q, K = W_k x_k, V = W_v x_k,
 //   s_{h,k} = Q_h · K_{h,k} / sqrt(D/NHEAD) + rb[h, bucket(d - d_k)],   α = softmax over {null, ctx}
@@ -116,7 +121,7 @@ pub struct TfmConfig {
     avg_start: usize, avg_ema: f32,
     merge_pow: f32,
     n_class: usize,
-    layers: usize,   // LAYERS: 2 = a causal self-attention layer over the tokens first
+    layers: usize,   // LAYERS: N >= 2 = N - 1 stacked causal self-attention layers over the tokens first
 }
 
 /// Offsets of the dense blocks inside `TfmModel::w`. Matrices are [out, in] row-major.
@@ -181,7 +186,7 @@ struct Net {
     bkt: Vec<u16>,   // [NDAY]: bucket of a day gap
     phi_a: Vec<f32>, // [NDAY, 8]
     phi_r: Vec<f32>, // [NDAY, 9]
-    sl: SLayout,     // LAYERS=2 (else unused)
+    sl: Vec<SLayout>, // the LAYERS - 1 self-attention layers (empty with LAYERS=1)
     wlen: usize,
 }
 
@@ -209,7 +214,16 @@ struct Blk {
     pk: Vec<f32>, e: Vec<f32>, eq: Vec<f32>,                             // [nt, F], [nt, K], [nt, F]
     dz: Vec<f32>, dy1: Vec<f32>, dh: Vec<f32>, da: Vec<f32>, dq: Vec<f32>, dqin: Vec<f32>,
     dk: Vec<f32>, dv: Vec<f32>, dx: Vec<f32>, dps: Vec<f32>,
-    // LAYERS=2: tokens 0..k0 are lookback only; the self-attended tokens k0..nk (ns rows)
+    // LAYERS >= 2: tokens 0..k0 are lookback only for the cross-attention (never its keys)
+    k0: usize,
+    sb: Vec<SBuf>,   // one per self-attention layer
+    sdin: Vec<f32>,  // [nk, D]: dL/d(input) of a self layer above the first
+}
+
+/// Scratch of one self-attention layer in a block: it computes the rows k0..nk (ns rows; row r of
+/// the [ns, ·] arrays is token k0 + r), xc [nk, D] its output (rows < k0 zero).
+#[derive(Default)]
+struct SBuf {
     k0: usize, s_ka: Vec<usize>, s_kb: Vec<usize>,
     sq: Vec<f32>, sk: Vec<f32>, sv: Vec<f32>, sp: Vec<f32>, sa: Vec<f32>,
     sr1: Vec<f32>, sxh1: Vec<f32>, srs1: Vec<f32>, sy1: Vec<f32>, sh1: Vec<f32>, shr: Vec<f32>,
@@ -239,18 +253,24 @@ impl Blk {
         self.rs1.resize(nt, 0.0); self.rs2.resize(nt, 0.0);
         self.pk.resize(nt * f, 0.0); self.eq.resize(nt * f, 0.0); self.e.resize(nt * kc, 0.0);
         self.dps.resize(c.win + 2, 0.0);
-        if c.layers == 2 {
-            let ns = nk - self.k0;
+        let ls = c.layers - 1;
+        self.sb.resize_with(ls, SBuf::default);
+        if ls > 1 { self.sdin.resize(nk * d, 0.0); }
+        for (l, s) in self.sb.iter_mut().enumerate() {
+            // layer l computes the tokens the layers above it (or the cross-attention) can see:
+            // W per layer above it less lookback than the block's k0 (see fill_train)
+            s.k0 = self.k0.saturating_sub((ls - 1 - l) * c.win);
+            let ns = nk - s.k0;
             let pws = c.win + 2;
-            self.s_ka.clear(); self.s_kb.clear();
-            for k in self.k0..nk { self.s_ka.push(k.saturating_sub(c.win)); self.s_kb.push(k + 1); }
-            for v in [&mut self.sk, &mut self.sv, &mut self.sdk, &mut self.sdv] { v.resize(nk * d, 0.0); }
-            for v in [&mut self.sq, &mut self.sa, &mut self.sr1, &mut self.sxh1, &mut self.sy1, &mut self.sr2, &mut self.sxh2,
-                      &mut self.sdz, &mut self.sda, &mut self.sdq] { v.resize(ns * d, 0.0); }
-            self.xc.resize(nk * d, 0.0);
-            for v in [&mut self.sh1, &mut self.shr, &mut self.sdh] { v.resize(ns * ff, 0.0); }
-            self.srs1.resize(ns, 0.0); self.srs2.resize(ns, 0.0);
-            self.sp.resize(ns * c.n_head * pws, 0.0);
+            s.s_ka.clear(); s.s_kb.clear();
+            for k in s.k0..nk { s.s_ka.push(k.saturating_sub(c.win)); s.s_kb.push(k + 1); }
+            for v in [&mut s.sk, &mut s.sv, &mut s.sdk, &mut s.sdv] { v.resize(nk * d, 0.0); }
+            for v in [&mut s.sq, &mut s.sa, &mut s.sr1, &mut s.sxh1, &mut s.sy1, &mut s.sr2, &mut s.sxh2,
+                      &mut s.sdz, &mut s.sda, &mut s.sdq] { v.resize(ns * d, 0.0); }
+            s.xc.resize(nk * d, 0.0);
+            for v in [&mut s.sh1, &mut s.shr, &mut s.sdh] { v.resize(ns * ff, 0.0); }
+            s.srs1.resize(ns, 0.0); s.srs2.resize(ns, 0.0);
+            s.sp.resize(ns * c.n_head * pws, 0.0);
         }
     }
 }
@@ -315,8 +335,12 @@ impl Net {
             }
             phi_r[t * 9 + 8] = (t as f32).ln_1p() / 8.0;
         }
-        let sl = SLayout::new(lay.len, d, cfg.ffn, nh, nb);
-        let wlen = if cfg.layers == 2 { sl.end } else { lay.len };
+        let mut sl: Vec<SLayout> = Vec::new();
+        for _ in 1..cfg.layers {
+            let base = sl.last().map_or(lay.len, |s: &SLayout| s.end);
+            sl.push(SLayout::new(base, d, cfg.ffn, nh, nb));
+        }
+        let wlen = sl.last().map_or(lay.len, |s| s.end);
         Self { cfg, lay, dh: d / nh, scale: 1.0 / ((d / nh) as f32).sqrt(), ck, bkt, phi_a, phi_r, sl, wlen }
     }
 
@@ -333,12 +357,13 @@ impl Net {
 
     /// Block of training targets ord[j0..j1] (positions in the user's order): tokens ord[ks..j1-1],
     /// ks = j0 - W (clamped), target j sees ord[max(ks, j - W)..j].
-    /// LAYERS=2: the tokens start W earlier (ks2), so that every token the targets see has its own W
-    /// lookback for the self-attention; ranges are relative to ks2, tokens ks2..ks are lookback only.
+    /// LAYERS=N >= 2: the tokens start (N - 1) W earlier (ks2), so that every token the targets see has
+    /// the W lookback of each of the N - 1 self-attention layers; ranges are relative to ks2, tokens
+    /// ks2..ks are lookback only.
     fn fill_train(&self, b: &mut Blk, tr: &Tr, ord: &[usize], j0: usize, j1: usize, first: i16) {
         let win = self.cfg.win;
         let ks0 = j0.saturating_sub(win);
-        let ks = if self.cfg.layers == 2 { ks0.saturating_sub(win) } else { ks0 };
+        let ks = ks0.saturating_sub((self.cfg.layers - 1) * win);
         b.clear();
         b.first = first;
         b.k0 = ks0 - ks;
@@ -372,12 +397,18 @@ impl Net {
             self.phi(b.k_day[k], b.first, &mut b.phk[k * NT..(k + 1) * NT]);
         }
         gemm(nk, NT, d, 1.0, &b.phk, NT, 1, &w[l.tp..], 1, NT, 1.0, &mut b.x, d);
-        if c.layers == 2 {
-            // LAYERS=2: K, V of the self-attended tokens xc (rows k0..nk; the lookback rows are never keys)
-            self.self_fwd(w, b);
+        if c.layers >= 2 {
+            // LAYERS >= 2: the self layers in turn, then K, V of the last one's xc (rows k0..nk; the
+            // lookback rows are never keys)
+            for li in 0..b.sb.len() {
+                let (lo, hi) = b.sb.split_at_mut(li);
+                let x = if li == 0 { &b.x[..] } else { &lo[li - 1].xc[..] };
+                self.self_fwd(w, self.sl[li], x, &b.k_day, nk, &mut hi[0]);
+            }
             let k0 = b.k0;
-            gemm(nk - k0, d, d, 1.0, &b.xc[k0 * d..], d, 1, &w[l.wk..], 1, d, 0.0, &mut b.kk[k0 * d..], d);
-            gemm(nk - k0, d, d, 1.0, &b.xc[k0 * d..], d, 1, &w[l.wv..], 1, d, 0.0, &mut b.vv[k0 * d..], d);
+            let xc = &b.sb[b.sb.len() - 1].xc;
+            gemm(nk - k0, d, d, 1.0, &xc[k0 * d..], d, 1, &w[l.wk..], 1, d, 0.0, &mut b.kk[k0 * d..], d);
+            gemm(nk - k0, d, d, 1.0, &xc[k0 * d..], d, 1, &w[l.wv..], 1, d, 0.0, &mut b.vv[k0 * d..], d);
         } else {
             gemm(nk, d, d, 1.0, &b.x, d, 1, &w[l.wk..], 1, d, 0.0, &mut b.kk, d);
             gemm(nk, d, d, 1.0, &b.x, d, 1, &w[l.wv..], 1, d, 0.0, &mut b.vv, d);
@@ -498,76 +529,75 @@ impl Net {
         }
     }
 
-    /// LAYERS=2 forward: for the tokens k0..nk, causal self-attention over themselves and the W
-    /// tokens before them (+ null slot, own relative bias), W_o + residual + LN_a, FFN + residual +
-    /// LN_b -> xc (rows k0..nk).
-    fn self_fwd(&self, w: &[f32], b: &mut Blk) {
+    /// LAYERS >= 2, one self-attention layer (parameters sl) on the input x [nk, D]: for the tokens
+    /// k0..nk, causal self-attention over themselves and the W tokens before them (+ null slot, own
+    /// relative bias), W_o + residual + LN_a, FFN + residual + LN_b -> s.xc (rows k0..nk).
+    fn self_fwd(&self, w: &[f32], sl: SLayout, x: &[f32], kday: &[i16], nk: usize, s: &mut SBuf) {
         let c = &self.cfg;
         let (d, ff) = (c.d, c.ffn);
-        let sl = self.sl;
-        let (nk, k0) = (b.nk, b.k0);
+        let k0 = s.k0;
         let ns = nk - k0;
         let pws = c.win + 2;
-        gemm(nk, d, d, 1.0, &b.x, d, 1, &w[sl.wk..], 1, d, 0.0, &mut b.sk, d);
-        gemm(nk, d, d, 1.0, &b.x, d, 1, &w[sl.wv..], 1, d, 0.0, &mut b.sv, d);
-        gemm(ns, d, d, 1.0, &b.x[k0 * d..], d, 1, &w[sl.wq..], 1, d, 0.0, &mut b.sq, d);
-        for r in 0..ns { axpy(&mut b.sq[r * d..(r + 1) * d], 1.0, &w[sl.bq..sl.bq + d]); }
-        self.attn_fwd(w, sl.kn, sl.vn, sl.rb, &b.sq, &b.sk, &b.sv, &b.s_ka, &b.s_kb, &b.k_day[k0..], &b.k_day, pws, &mut b.sp, &mut b.sa);
-        gemm(ns, d, d, 1.0, &b.sa, d, 1, &w[sl.wo..], 1, d, 0.0, &mut b.sr1, d);
+        gemm(nk, d, d, 1.0, &x, d, 1, &w[sl.wk..], 1, d, 0.0, &mut s.sk, d);
+        gemm(nk, d, d, 1.0, &x, d, 1, &w[sl.wv..], 1, d, 0.0, &mut s.sv, d);
+        gemm(ns, d, d, 1.0, &x[k0 * d..], d, 1, &w[sl.wq..], 1, d, 0.0, &mut s.sq, d);
+        for r in 0..ns { axpy(&mut s.sq[r * d..(r + 1) * d], 1.0, &w[sl.bq..sl.bq + d]); }
+        self.attn_fwd(w, sl.kn, sl.vn, sl.rb, &s.sq, &s.sk, &s.sv, &s.s_ka, &s.s_kb, &kday[k0..], &kday, pws, &mut s.sp, &mut s.sa);
+        gemm(ns, d, d, 1.0, &s.sa, d, 1, &w[sl.wo..], 1, d, 0.0, &mut s.sr1, d);
         for r in 0..ns {
-            for cc in 0..d { b.sr1[r * d + cc] += w[sl.bo + cc] + b.x[(k0 + r) * d + cc]; }
+            for cc in 0..d { s.sr1[r * d + cc] += w[sl.bo + cc] + x[(k0 + r) * d + cc]; }
         }
-        ln_fwd(ns, d, &b.sr1, &w[sl.g1..sl.g1 + d], &w[sl.c1..sl.c1 + d], &mut b.sxh1, &mut b.srs1, &mut b.sy1);
-        gemm(ns, d, ff, 1.0, &b.sy1, d, 1, &w[sl.w1..], 1, d, 0.0, &mut b.sh1, ff);
+        ln_fwd(ns, d, &s.sr1, &w[sl.g1..sl.g1 + d], &w[sl.c1..sl.c1 + d], &mut s.sxh1, &mut s.srs1, &mut s.sy1);
+        gemm(ns, d, ff, 1.0, &s.sy1, d, 1, &w[sl.w1..], 1, d, 0.0, &mut s.sh1, ff);
         for r in 0..ns {
             for u in 0..ff {
-                let v = b.sh1[r * ff + u] + w[sl.b1 + u];
-                b.sh1[r * ff + u] = v;
-                b.shr[r * ff + u] = v.max(0.0);
+                let v = s.sh1[r * ff + u] + w[sl.b1 + u];
+                s.sh1[r * ff + u] = v;
+                s.shr[r * ff + u] = v.max(0.0);
             }
         }
-        gemm(ns, ff, d, 1.0, &b.shr, ff, 1, &w[sl.w2..], 1, ff, 0.0, &mut b.sr2, d);
+        gemm(ns, ff, d, 1.0, &s.shr, ff, 1, &w[sl.w2..], 1, ff, 0.0, &mut s.sr2, d);
         for r in 0..ns {
-            for cc in 0..d { b.sr2[r * d + cc] += w[sl.b2 + cc] + b.sy1[r * d + cc]; }
+            for cc in 0..d { s.sr2[r * d + cc] += w[sl.b2 + cc] + s.sy1[r * d + cc]; }
         }
-        b.xc[..k0 * d].fill(0.0);
-        ln_fwd(ns, d, &b.sr2, &w[sl.g2..sl.g2 + d], &w[sl.c2..sl.c2 + d], &mut b.sxh2, &mut b.srs2, &mut b.xc[k0 * d..]);
+        s.xc[..k0 * d].fill(0.0);
+        ln_fwd(ns, d, &s.sr2, &w[sl.g2..sl.g2 + d], &w[sl.c2..sl.c2 + d], &mut s.sxh2, &mut s.srs2, &mut s.xc[k0 * d..]);
     }
 
-    /// LAYERS=2 backward from dL/dxc (b.sdz, rows k0..nk): the self layer's gradients into dw,
-    /// dL/dx of every token (lookback ones included) into b.dx.
-    fn self_bwd(&self, w: &[f32], b: &mut Blk, dw: &mut [f32]) {
+    /// Backward of `self_fwd` from dL/dxc (s.sdz, rows k0..nk): the layer's gradients into dw, dL/dx
+    /// of every input row (lookback ones included) into dx [nk, D].
+    #[allow(clippy::too_many_arguments)]
+    fn self_bwd(&self, w: &[f32], sl: SLayout, x: &[f32], kday: &[i16], nk: usize, s: &mut SBuf, dx: &mut [f32], dps: &mut [f32], dw: &mut [f32]) {
         let c = &self.cfg;
         let (d, ff) = (c.d, c.ffn);
-        let sl = self.sl;
-        let (nk, k0) = (b.nk, b.k0);
+        let k0 = s.k0;
         let ns = nk - k0;
         let pws = c.win + 2;
-        ln_back(ns, d, &b.sxh2, &b.srs2, &w[sl.g2..sl.g2 + d], &mut b.sdz, dw, sl.g2, sl.c2);
-        gemm(d, ns, ff, 1.0, &b.sdz, 1, d, &b.shr, ff, 1, 1.0, &mut dw[sl.w2..], ff);
-        add_rows(&mut dw[sl.b2..sl.b2 + d], &b.sdz, ns, d);
-        gemm(ns, d, ff, 1.0, &b.sdz, d, 1, &w[sl.w2..], ff, 1, 0.0, &mut b.sdh, ff);
-        for (g, &h) in b.sdh[..ns * ff].iter_mut().zip(&b.sh1) { if h <= 0.0 { *g = 0.0; } }
-        gemm(ff, ns, d, 1.0, &b.sdh, 1, ff, &b.sy1, d, 1, 1.0, &mut dw[sl.w1..], d);
-        add_rows(&mut dw[sl.b1..sl.b1 + ff], &b.sdh, ns, ff);
+        ln_back(ns, d, &s.sxh2, &s.srs2, &w[sl.g2..sl.g2 + d], &mut s.sdz, dw, sl.g2, sl.c2);
+        gemm(d, ns, ff, 1.0, &s.sdz, 1, d, &s.shr, ff, 1, 1.0, &mut dw[sl.w2..], ff);
+        add_rows(&mut dw[sl.b2..sl.b2 + d], &s.sdz, ns, d);
+        gemm(ns, d, ff, 1.0, &s.sdz, d, 1, &w[sl.w2..], ff, 1, 0.0, &mut s.sdh, ff);
+        for (g, &h) in s.sdh[..ns * ff].iter_mut().zip(&s.sh1) { if h <= 0.0 { *g = 0.0; } }
+        gemm(ff, ns, d, 1.0, &s.sdh, 1, ff, &s.sy1, d, 1, 1.0, &mut dw[sl.w1..], d);
+        add_rows(&mut dw[sl.b1..sl.b1 + ff], &s.sdh, ns, ff);
         // dy = dr2 + dh W_1 (in sdz)
-        gemm(ns, ff, d, 1.0, &b.sdh, ff, 1, &w[sl.w1..], d, 1, 1.0, &mut b.sdz, d);
-        ln_back(ns, d, &b.sxh1, &b.srs1, &w[sl.g1..sl.g1 + d], &mut b.sdz, dw, sl.g1, sl.c1);
+        gemm(ns, ff, d, 1.0, &s.sdh, ff, 1, &w[sl.w1..], d, 1, 1.0, &mut s.sdz, d);
+        ln_back(ns, d, &s.sxh1, &s.srs1, &w[sl.g1..sl.g1 + d], &mut s.sdz, dw, sl.g1, sl.c1);
         // sdz = dr1: W_o, b_o, the residual into dx, dA
-        gemm(d, ns, d, 1.0, &b.sdz, 1, d, &b.sa, d, 1, 1.0, &mut dw[sl.wo..], d);
-        add_rows(&mut dw[sl.bo..sl.bo + d], &b.sdz, ns, d);
-        gemm(ns, d, d, 1.0, &b.sdz, d, 1, &w[sl.wo..], d, 1, 0.0, &mut b.sda, d);
-        b.dx[..k0 * d].fill(0.0);
-        b.dx[k0 * d..nk * d].copy_from_slice(&b.sdz[..ns * d]);
-        self.attn_bwd(w, sl.kn, sl.vn, sl.rb, &b.sq, &b.sk[..nk * d], &b.sv, &b.s_ka, &b.s_kb, &b.k_day[k0..], &b.k_day, pws, &b.sp, &b.sda,
-                      &mut b.sdq, &mut b.sdk, &mut b.sdv, &mut b.dps, dw);
-        gemm(d, ns, d, 1.0, &b.sdq, 1, d, &b.x[k0 * d..], d, 1, 1.0, &mut dw[sl.wq..], d);
-        add_rows(&mut dw[sl.bq..sl.bq + d], &b.sdq, ns, d);
-        gemm(ns, d, d, 1.0, &b.sdq, d, 1, &w[sl.wq..], d, 1, 1.0, &mut b.dx[k0 * d..], d);
-        gemm(d, nk, d, 1.0, &b.sdk, 1, d, &b.x, d, 1, 1.0, &mut dw[sl.wk..], d);
-        gemm(d, nk, d, 1.0, &b.sdv, 1, d, &b.x, d, 1, 1.0, &mut dw[sl.wv..], d);
-        gemm(nk, d, d, 1.0, &b.sdk, d, 1, &w[sl.wk..], d, 1, 1.0, &mut b.dx, d);
-        gemm(nk, d, d, 1.0, &b.sdv, d, 1, &w[sl.wv..], d, 1, 1.0, &mut b.dx, d);
+        gemm(d, ns, d, 1.0, &s.sdz, 1, d, &s.sa, d, 1, 1.0, &mut dw[sl.wo..], d);
+        add_rows(&mut dw[sl.bo..sl.bo + d], &s.sdz, ns, d);
+        gemm(ns, d, d, 1.0, &s.sdz, d, 1, &w[sl.wo..], d, 1, 0.0, &mut s.sda, d);
+        dx[..k0 * d].fill(0.0);
+        dx[k0 * d..nk * d].copy_from_slice(&s.sdz[..ns * d]);
+        self.attn_bwd(w, sl.kn, sl.vn, sl.rb, &s.sq, &s.sk[..nk * d], &s.sv, &s.s_ka, &s.s_kb, &kday[k0..], &kday, pws, &s.sp, &s.sda,
+                      &mut s.sdq, &mut s.sdk, &mut s.sdv, dps, dw);
+        gemm(d, ns, d, 1.0, &s.sdq, 1, d, &x[k0 * d..], d, 1, 1.0, &mut dw[sl.wq..], d);
+        add_rows(&mut dw[sl.bq..sl.bq + d], &s.sdq, ns, d);
+        gemm(ns, d, d, 1.0, &s.sdq, d, 1, &w[sl.wq..], d, 1, 1.0, &mut dx[k0 * d..], d);
+        gemm(d, nk, d, 1.0, &s.sdk, 1, d, &x, d, 1, 1.0, &mut dw[sl.wk..], d);
+        gemm(d, nk, d, 1.0, &s.sdv, 1, d, &x, d, 1, 1.0, &mut dw[sl.wv..], d);
+        gemm(nk, d, d, 1.0, &s.sdk, d, 1, &w[sl.wk..], d, 1, 1.0, dx, d);
+        gemm(nk, d, d, 1.0, &s.sdv, d, 1, &w[sl.wv..], d, 1, 1.0, dx, d);
     }
 
     /// The K head outputs for user rows (pu, bu), item i, state z (prediction path).
@@ -672,15 +702,30 @@ impl Net {
         gemm(d, nt, d, 1.0, &b.dq, 1, d, &b.qin, d, 1, 1.0, &mut dw[l.wq..], d);
         add_rows(&mut dw[l.bq..l.bq + d], &b.dq, nt, d);
         gemm(nt, d, d, 1.0, &b.dq, d, 1, &w[l.wq..], d, 1, 1.0, &mut b.dqin, d);
-        if c.layers == 2 {
-            // dL/dxc of the self-attended rows, then the self layer's backward into dx
+        if c.layers >= 2 {
+            // dL/dxc of the last self layer's rows, then the self layers' backward, top down, into dx
             let k0 = b.k0;
             let ns = nk - k0;
-            gemm(d, ns, d, 1.0, &b.dk[k0 * d..], 1, d, &b.xc[k0 * d..], d, 1, 1.0, &mut dw[l.wk..], d);
-            gemm(d, ns, d, 1.0, &b.dv[k0 * d..], 1, d, &b.xc[k0 * d..], d, 1, 1.0, &mut dw[l.wv..], d);
-            gemm(ns, d, d, 1.0, &b.dk[k0 * d..], d, 1, &w[l.wk..], d, 1, 0.0, &mut b.sdz, d);
-            gemm(ns, d, d, 1.0, &b.dv[k0 * d..], d, 1, &w[l.wv..], d, 1, 1.0, &mut b.sdz, d);
-            self.self_bwd(w, b, dw);
+            let ls = b.sb.len();
+            {
+                let s = &mut b.sb[ls - 1];
+                gemm(d, ns, d, 1.0, &b.dk[k0 * d..], 1, d, &s.xc[k0 * d..], d, 1, 1.0, &mut dw[l.wk..], d);
+                gemm(d, ns, d, 1.0, &b.dv[k0 * d..], 1, d, &s.xc[k0 * d..], d, 1, 1.0, &mut dw[l.wv..], d);
+                gemm(ns, d, d, 1.0, &b.dk[k0 * d..], d, 1, &w[l.wk..], d, 1, 0.0, &mut s.sdz, d);
+                gemm(ns, d, d, 1.0, &b.dv[k0 * d..], d, 1, &w[l.wv..], d, 1, 1.0, &mut s.sdz, d);
+            }
+            for li in (0..ls).rev() {
+                let (lo, hi) = b.sb.split_at_mut(li);
+                let (x, dx) = if li == 0 { (&b.x[..], &mut b.dx[..]) } else { (&lo[li - 1].xc[..], &mut b.sdin[..]) };
+                self.self_bwd(w, self.sl[li], x, &b.k_day, nk, &mut hi[0], dx, &mut b.dps, dw);
+                if li > 0 {
+                    // the layer below computed rows k0' ..: dL/dx is 0 above them (k0 - W >= k0')
+                    let p = &mut lo[li - 1];
+                    let r = p.k0;
+                    debug_assert!(b.sdin[..r * d].iter().all(|&v| v == 0.0));
+                    p.sdz[..(nk - r) * d].copy_from_slice(&b.sdin[r * d..nk * d]);
+                }
+            }
         } else {
             gemm(d, nk, d, 1.0, &b.dk, 1, d, &b.x, d, 1, 1.0, &mut dw[l.wk..], d);
             gemm(d, nk, d, 1.0, &b.dv, 1, d, &b.x, d, 1, 1.0, &mut dw[l.wv..], d);
@@ -978,8 +1023,8 @@ impl TfmModel {
                 let mut r1 = r0 + 1;
                 while r1 < ends.len() && r1 - r0 < c.block && ends[r1] - ks0 <= c.block + c.win { r1 += 1; }
                 let ke = ends[r1 - 1];
-                // LAYERS=2: W more lookback tokens (as fill_train), ranges relative to ks
-                let ks = if c.layers == 2 { ks0.saturating_sub(c.win) } else { ks0 };
+                // LAYERS >= 2: (LAYERS - 1) W more lookback tokens (as fill_train), ranges relative to ks
+                let ks = ks0.saturating_sub((c.layers - 1) * c.win);
                 b.clear();
                 b.first = first;
                 b.k0 = ks0 - ks;
@@ -1123,8 +1168,7 @@ impl TfmModel {
                                (l.b1, l.b1 + ff, 0.1, 0.0), (l.b2, l.b2 + d, 0.1, 0.0)] {
             for p in a..b { self.w[p] = off + s * nrm.sample(&mut rng); }
         }
-        if c0.layers == 2 {
-            let sl = self.net.sl;
+        for sl in self.net.sl.clone() {
             for (a, b, s, off) in [(sl.rb, sl.end, 0.3, 0.0), (sl.kn, sl.wo, 0.3, 0.0), (sl.g1, sl.g1 + d, 0.2, 1.0),
                                    (sl.c1, sl.c1 + d, 0.1, 0.0), (sl.g2, sl.g2 + d, 0.2, 1.0), (sl.c2, sl.c2 + d, 0.1, 0.0),
                                    (sl.bq, sl.bq + d, 0.1, 0.0), (sl.bo, sl.bo + d, 0.1, 0.0), (sl.b1, sl.b1 + ff, 0.1, 0.0),
@@ -1172,12 +1216,17 @@ impl TfmModel {
         let blocks = [("e_rtg", l.er, l.tp), ("time proj T", l.tp, l.wq), ("W_q, b_q", l.wq, l.wk), ("W_k", l.wk, l.wv),
                       ("W_v", l.wv, l.kn), ("null k, v", l.kn, l.wo), ("W_o, b_o", l.wo, l.g1), ("LN1", l.g1, l.w1),
                       ("FFN", l.w1, l.g2), ("LN2", l.g2, l.rb), ("rel bias", l.rb, l.o), ("O", l.o, l.ob), ("w_b", l.ob, l.len)];
-        let sl = self.net.sl;
-        let sblocks = [("S W_q, b_q", sl.wq, sl.wk), ("S W_k", sl.wk, sl.wv), ("S W_v", sl.wv, sl.kn), ("S null k, v", sl.kn, sl.wo),
-                       ("S W_o, b_o", sl.wo, sl.g1), ("S LN_a", sl.g1, sl.w1), ("S FFN", sl.w1, sl.g2), ("S LN_b", sl.g2, sl.rb),
-                       ("S rel bias", sl.rb, sl.end)];
-        let nsb = if c0.layers == 2 { sblocks.len() } else { 0 };
-        for (name, a, b) in blocks.into_iter().chain(sblocks.into_iter().take(nsb)) {
+        // the self layers: "S" (the first), "S2", "S3", ...
+        let mut sblocks: Vec<(String, usize, usize)> = Vec::new();
+        for (li, sl) in self.net.sl.iter().enumerate() {
+            let t = if li == 0 { "S".to_string() } else { format!("S{}", li + 1) };
+            for (nm, a, b) in [("W_q, b_q", sl.wq, sl.wk), ("W_k", sl.wk, sl.wv), ("W_v", sl.wv, sl.kn), ("null k, v", sl.kn, sl.wo),
+                               ("W_o, b_o", sl.wo, sl.g1), ("LN_a", sl.g1, sl.w1), ("FFN", sl.w1, sl.g2), ("LN_b", sl.g2, sl.rb),
+                               ("rel bias", sl.rb, sl.end)] {
+                sblocks.push((format!("{t} {nm}"), a, b));
+            }
+        }
+        for (name, a, b) in blocks.into_iter().map(|(n, a, b)| (n.to_string(), a, b)).chain(sblocks) {
             let mut rels: Vec<f64> = Vec::new();
             let (mut num2, mut diff2) = (0.0f64, 0.0f64);
             for p in (a..b).step_by(step) {
@@ -1274,10 +1323,9 @@ impl Regressor for TfmModel {
         put(&mut w, l.o, f * d, cfg.sigma_o);
         w[l.g1..l.g1 + d].fill(1.0);
         w[l.g2..l.g2 + d].fill(1.0);
-        if cfg.layers == 2 {
-            // the self-attention layer: own RNG stream, so the rest starts as with LAYERS=1
-            let sl = net.sl;
-            let mut rng2 = StdRng::seed_from_u64(cfg.seed ^ 0x5E1F_A77E_0000_0002);
+        for (li, &sl) in net.sl.iter().enumerate() {
+            // each self-attention layer: own RNG stream, so the rest starts as with fewer layers
+            let mut rng2 = StdRng::seed_from_u64(cfg.seed ^ 0x5E1F_A77E_0000_0002 ^ ((li as u64) << 40));
             let mut put2 = |w: &mut Vec<f32>, a: usize, n: usize, s: f32| {
                 let dist = Normal::<f32>::new(0.0, s).unwrap();
                 for v in &mut w[a..a + n] { *v = dist.sample(&mut rng2); }
@@ -1436,7 +1484,7 @@ pub fn config(args: &LabArgs) -> TfmConfig {
             }
         },
         n_class: if ce { NC } else { 1 },
-        layers: { let n: usize = ev("LAYERS", 1); assert!(n == 1 || n == 2, "LAYERS must be 1 or 2"); n },
+        layers: { let n: usize = ev("LAYERS", 1); assert!(n >= 1, "LAYERS must be >= 1"); n },
     }
 }
 
