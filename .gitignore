@@ -5,6 +5,8 @@ preds_old/
 preds_lab/
 meetup/
 preds_3/
+preds_1/
+preds_4/
 sim/
 data/fulltrain/
 data/probe/
@@ -15,3 +17,7 @@ data/raw/
 data/train/
 data/train_3/
 data/train_2/
+data/probe_4/
+data/train_4/
+# the store index written by `preds push` / `preds index` (lives in the bucket)
+index.toml
