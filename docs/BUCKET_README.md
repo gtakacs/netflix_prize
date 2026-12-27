@@ -19,13 +19,13 @@ order of the dataset it is named after, plus the training logs and configs.
 
 | Path | Files | Size | Contents |
 | --- | ---: | ---: | --- |
-| `preds_1/` | 1496 | 10.67 GB | split_1: `probe` and `qual` predictions, with `.out` logs |
+| `preds_1/` | 1499 | 10.69 GB | split_1: `probe` and `qual` predictions, with `.out` logs |
 | `preds_1/{lat,vf,vf0,vfx}/` | 772 | 6.52 GB | split_1 blend inputs: latent factors and voting (context) features |
 | `preds_3/` | 835 | 5.60 GB | split_3: `probe_3` and `qual` predictions, with logs |
 | `preds_3/{lat,vf,vf0,vfx}/` | 612 | 5.60 GB | split_3 blend inputs |
-| `preds_4/` | 644 | 3.54 GB | split_4: `probe_4` and `qual` predictions, with logs |
+| `preds_4/` | 647 | 3.56 GB | split_4: `probe_4` and `qual` predictions, with logs |
 | `preds_4/{lat,vf,vf0,vfx}/` | 612 | 4.83 GB | split_4 blend inputs |
-| total | 4971 | 36.77 GB | |
+| total | 4977 | 36.80 GB | |
 
 The store holds exactly what the pipeline manifests reference, plus the logs and
 configs beside them. Columns that no current job consumes are not kept here,
