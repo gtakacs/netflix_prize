@@ -1889,3 +1889,12 @@ seeds = [1]
 inputs_from = ["s1-vfeat1"]
 extra_args = ["--lambda", "50"]
 
+
+# Transformer (2026-12-27, user; src/tfm.rs, fit tfm): the tuned split_3 recipe (W=256, LAYERS=2, NHEAD=4,
+# T_DECAY=0.9, REG_I / REG_U / REG_E halved, 18 epochs, averaging from 10) with a different seed and one structural
+# change for diversity. Outputs of the lab run with the same settings (run with SAVE_EPOCHS=1, output only).
+# D=64, SEED=66: probe 0.87874, quiz 0.87043 alone; s1 0.857307 -> 0.856242.
+[jobs."s1-tfm-d64"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=64 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=18 AVG_START=10 SEED=66 PAR_PHASES=1"

@@ -137,6 +137,8 @@ nn = [
     ">s4-gru100-mf",
     ">s4-gru100-bias",
     "s4-grustce50",
+    # transformer (2026-12-27, pipeline-4.toml s4-tfm-l3): s4 0.857136 -> 0.856261
+    "s4-tfm-l3",
 ]
 
 other = [

@@ -661,11 +661,16 @@ fwlsblend_part5 = [
     "fwls4-s1",
 ]
 
+# Transformer (2026-12-27, user; pipeline-1.toml s1-tfm-d64, fit tfm): s1 0.857307 -> 0.856242.
+nn_part3 = [
+    "s1-tfm-d64",
+]
+
 [meta]
 all = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend", "stackblend"]
 tx = ["tx_part1", "tx_part2", "tx_part3"]
 rbm = ["rbm_part1", "rbm_part2"]
-nn = ["nn_part1", "nn_part2"]
+nn = ["nn_part1", "nn_part2", "nn_part3"]
 other = ["other_part1", "other_part2"]
 gbmblend = ["gbmblend_part1", "gbmblend_part2"]
 mlpblend = ["mlpblend_part1", "mlpblend_part2"]

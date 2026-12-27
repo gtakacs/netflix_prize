@@ -1306,3 +1306,12 @@ voting = ["vf1_core", "lattx"]
 seeds = [1]
 inputs_from = ["s4-vfeat1", "s4-predfeatlat", "s4-fwls46k8"]
 extra_args = ["--cv", "std", "--folds", "4", "--resid", "s4-fwls46k8-s1"]
+
+# Transformer (2026-12-27, user; src/tfm.rs, fit tfm): the tuned split_3 recipe (W=256, LAYERS=2, NHEAD=4,
+# T_DECAY=0.9, REG_I / REG_U / REG_E halved, 18 epochs, averaging from 10) with a different seed and one structural
+# change for diversity. Outputs of the lab run with the same settings (run with SAVE_EPOCHS=1, output only).
+# LAYERS=3 (two self-attention layers), D=48, SEED=67: probe_4 0.86784, quiz 0.87092 alone; s4 0.857136 -> 0.856261.
+[jobs."s4-tfm-l3"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=48 NHEAD=4 W=256 LAYERS=3 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=18 AVG_START=10 SEED=67 PAR_PHASES=1"
