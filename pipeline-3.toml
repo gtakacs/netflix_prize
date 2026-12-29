@@ -336,6 +336,14 @@ jobtype = "s3model"
 runner = "tfm"
 env = "D=48 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=30 AVG_START=10 PAR_PHASES=1"
 
+# Transformer, CE head (2026-12-29, user): the tuned recipe with the 5-class softmax head (CE=1) and a global-norm
+# clip of the dense gradient (CLIP_T=1), SEED=68: probe_3 0.87171, quiz 0.87152 alone; s3 0.855786 -> 0.855584.
+# Outputs of lab-tfm-s3-ce (run with SAVE_EPOCHS=1, output only).
+[jobs."s3-tfm-ce"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=48 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=18 AVG_START=10 CE=1 CLIP_T=1 SEED=68 PAR_PHASES=1"
+
 [jobs."s3-mf60"]
 jobtype = "s3model_base"
 runner = "misc"

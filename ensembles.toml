@@ -27,6 +27,7 @@
 # 2026-12-23: + split_3's transformer s3-tfm-l2w256 (src/tfm.rs): -> 0.854696.
 # 2026-12-25: + the tuned transformers s3-tfm-hpo18 / s3-tfm-hpo30: -> 0.854488.
 # 2026-12-27: + the transformers of split_1 (s1-tfm-d64) and split_4 (s4-tfm-l3): -> 0.854326.
+# 2026-12-29: + split_3's CE-head transformer s3-tfm-ce and split_4's s4-tfm-c2: -> 0.854159.
 [[ensemble]]
 name        = "cross1"
 default     = true
@@ -57,7 +58,7 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 "1/stackblend" = { quiz = 0.857409 }
 "4/tx" = { quiz = 0.864935 }
 "4/rbm" = { quiz = 0.871303 }
-"4/nn" = { quiz = 0.864245 }
+"4/nn" = { quiz = 0.863423 }
 "4/other" = { quiz = 0.877118 }
 "4/gbmblend" = { quiz = 0.859457 }
 "4/mlpblend" = { quiz = 0.858150 }
@@ -65,15 +66,15 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 "4/stackblend" = { quiz = 0.857468 }
 "3/tx" = { quiz = 0.864459 }
 "3/rbm" = { quiz = 0.869937 }
-"3/nn" = { quiz = 0.863752 }
+"3/nn" = { quiz = 0.862589 }
 "3/other" = { quiz = 0.873464 }
 "3/gbmblend" = { quiz = 0.860124 }
 "3/mlpblend" = { quiz = 0.858371 }
 "3/fwlsblend" = { quiz = 0.856576 }
 "1/*" = { quiz = 0.855967 }
-"4/*" = { quiz = 0.856032 }
-"3/*" = { quiz = 0.855565 }
-ensemble = { quiz = 0.854326 }
+"4/*" = { quiz = 0.855824 }
+"3/*" = { quiz = 0.855338 }
+ensemble = { quiz = 0.854159 }
 
 # Split_4 only, fitted on the probe_4 labels (2026-12-17): split_4's 136 base columns, its first-level blends
 # (split_1's recipe + split_2's fwls / latent recipes) and the 2 stacked blends.
@@ -90,13 +91,13 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend", "stac
 [ensemble.expected]
 tx = { probe = 0.863181, quiz = 0.864920 }
 rbm = { probe = 0.870009, quiz = 0.871391 }
-nn = { probe = 0.860920, quiz = 0.864106 }
+nn = { probe = 0.859985, quiz = 0.863186 }
 other = { probe = 0.874845, quiz = 0.877347 }
 gbmblend = { probe = 0.856840, quiz = 0.859464 }
 mlpblend = { probe = 0.855712, quiz = 0.858158 }
 fwlsblend = { probe = 0.854745, quiz = 0.857256 }
 stackblend = { probe = 0.854953, quiz = 0.857467 }
-ensemble = { probe = 0.853548, quiz = 0.856261 }
+ensemble = { probe = 0.853324, quiz = 0.856042 }
 
 # Split_4 base predictors only (no blend columns), fitted on probe_4.
 [[ensemble]]
@@ -112,9 +113,9 @@ groups = ["tx", "rbm", "nn", "other"]
 [ensemble.expected]
 tx = { probe = 0.863181, quiz = 0.864920 }
 rbm = { probe = 0.870009, quiz = 0.871391 }
-nn = { probe = 0.860920, quiz = 0.864106 }
+nn = { probe = 0.859985, quiz = 0.863186 }
 other = { probe = 0.874845, quiz = 0.877347 }
-ensemble = { probe = 0.856114, quiz = 0.858550 }
+ensemble = { probe = 0.855741, quiz = 0.858200 }
 
 # Split_3 only, fitted on the probe_3 labels: the cheap bench a new split_3 lab
 # column is measured on (ridge --ensemble s3 -m preds_lab/<column>). The probe
@@ -132,12 +133,12 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 [ensemble.expected]
 tx = { probe = 0.867076, quiz = 0.864655 }
 rbm = { probe = 0.872366, quiz = 0.870101 }
-nn = { probe = 0.865393, quiz = 0.863916 }
+nn = { probe = 0.863893, quiz = 0.862812 }
 other = { probe = 0.875873, quiz = 0.873686 }
 gbmblend = { probe = 0.862112, quiz = 0.860185 }
 mlpblend = { probe = 0.860378, quiz = 0.858413 }
 fwlsblend = { probe = 0.858093, quiz = 0.856615 }
-ensemble = { probe = 0.857168, quiz = 0.855786 }
+ensemble = { probe = 0.856840, quiz = 0.855584 }
 
 # Split_1 only, fitted on the probe labels: the single-split bench of split_1 (the old split's
 # train / probe, rebuilt as pipeline-1.toml jobs): the base columns (154 since 2026-11-19), their 20 blends and the
@@ -199,9 +200,9 @@ groups = ["tx", "rbm", "nn", "other"]
 [ensemble.expected]
 tx = { probe = 0.867076, quiz = 0.864655 }
 rbm = { probe = 0.872366, quiz = 0.870101 }
-nn = { probe = 0.865393, quiz = 0.863916 }
+nn = { probe = 0.863893, quiz = 0.862812 }
 other = { probe = 0.875873, quiz = 0.873686 }
-ensemble = { probe = 0.860188, quiz = 0.858481 }
+ensemble = { probe = 0.859567, quiz = 0.858110 }
 
 # What a delta is worth, measured by dropping columns from the blend. Printed
 # next to a measured gain, because the numbers are smaller than they look.

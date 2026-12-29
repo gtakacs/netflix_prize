@@ -1315,3 +1315,11 @@ extra_args = ["--cv", "std", "--folds", "4", "--resid", "s4-fwls46k8-s1"]
 jobtype = "s3model"
 runner = "tfm"
 env = "D=48 NHEAD=4 W=256 LAYERS=3 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=18 AVG_START=10 SEED=67 PAR_PHASES=1"
+
+# Transformer, diversity run (2026-12-29, user): the tuned recipe with D=64, NFEAT=200 and an EMA average
+# (AVG_EMA=0.7), SEED=76 (a screening winner by s3 blend gain): probe_4 0.86851 (best 0.86723 at epoch 14),
+# quiz 0.87144 alone; s4 0.856261 -> 0.856042. Outputs of lab-tfm-s4-c2 (run with SAVE_EPOCHS=1, output only).
+[jobs."s4-tfm-c2"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=64 NFEAT=200 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=18 AVG_START=10 AVG_EMA=0.7 SEED=76 PAR_PHASES=1"

@@ -176,6 +176,8 @@ nn_part3 = [
     # 2026-12-25: the tuned transformers (D=48, T_DECAY=0.9, halved regs): cross1 0.854696 -> 0.854488
     "s3-tfm-hpo18",
     "s3-tfm-hpo30",
+    # 2026-12-29: the CE-head transformer
+    "s3-tfm-ce",
 ]
 
 other = [
