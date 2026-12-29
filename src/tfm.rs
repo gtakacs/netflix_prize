@@ -34,6 +34,11 @@
 // (Adam, after the previous layer's), init as the block's from an own RNG stream per layer, so a model
 // with fewer layers starts the same.
 //
+// NO_O=1 (default 0; needs NFEAT == D): the head without O, r̂ = μ + b_u + b_i + w_b · z + q_i · (p_u + z)
+// (CE: q_{i,k} · (p_u + z) per class); dL/dz = Σ_k e_k (w_{b,k} + q_{i,k}); O is not allocated, and LN2's
+// γ starts at SIGMA_O sqrt D (the scale of O z at init; with γ = 1 the unit-variance z diverged). SUBSCORES:
+// mf = q_i · p_u, tfm = w_b · z + q_i · z (the parts still sum to the column).
+//
 // Attention. NHEAD heads of size D/NHEAD: Q = W_q x_q + b_q, K = W_k x_k, V = W_v x_k,
 //   s_{h,k} = Q_h · K_{h,k} / sqrt(D/NHEAD) + rb[h, bucket(d - d_k)],   α = softmax over {null, ctx}
 // with a learned per-head relative-time bias (T5/ALiBi-like): bucket(0) = 0, bucket(g) =
@@ -82,7 +87,7 @@
 // SEED (64) LR_T (1e-3) WARMUP (1000) T_DECAY (LR_DECAY) REG_T (0) CLIP_T (0 = off) LR_U LR_I LR_UB
 // LR_IB REG_U REG_I LR_E REG_E LR_DECAY ERR_CLIP SIGMA_I SIGMA_E SIGMA_O (gru.rs's defaults) AVG_START
 // AVG_EMA MERGE MERGE_POW CE SUBSCORES CLASS_COLS DAY_SORT PAR_PHASES EVAL_EVERY RAW_CURVE QUIZ_CURVE
-// SAVE_EPOCHS (all as in gru.rs) SAVE_TRAIN (0) LAYERS (1).
+// SAVE_EPOCHS (all as in gru.rs) SAVE_TRAIN (0) LAYERS (1) NO_O (0).
 
 use crate::gru::{self, NC, SeqModel, axpy, ce_loss, dot, ev, gemm, has_knob, ptag, rclass, softmax5, user_order, user_rng};
 use crate::{Dataset, MaskedDataset, Regressor, Split, calc_gbias, calc_user_offsets, get_users, lab::LabArgs, rmse_from_preds, gen_preds_parallel};
@@ -122,6 +127,7 @@ pub struct TfmConfig {
     merge_pow: f32,
     n_class: usize,
     layers: usize,   // LAYERS: N >= 2 = N - 1 stacked causal self-attention layers over the tokens first
+    no_o: bool,      // NO_O=1: the head uses z itself (NFEAT == D) instead of O z
 }
 
 /// Offsets of the dense blocks inside `TfmModel::w`. Matrices are [out, in] row-major.
@@ -133,12 +139,12 @@ struct TLayout {
     w1: usize, b1: usize, w2: usize, b2: usize,
     g2: usize, c2: usize,                 // LN2 γ, β
     rb: usize,                            // [NHEAD, NB + 1]
-    o: usize, ob: usize,                  // O [F, D], w_{b,k} [K, D]
+    o: usize, ob: usize,                  // O [F, D] (empty with NO_O=1), w_{b,k} [K, D]
     len: usize,
 }
 
 impl TLayout {
-    fn new(d: usize, ff: usize, nh: usize, nb: usize, f: usize, kc: usize) -> Self {
+    fn new(d: usize, ff: usize, nh: usize, nb: usize, f: usize, kc: usize, no_o: bool) -> Self {
         let mut p = 0;
         let mut take = |n: usize| { let s = p; p += n; s };
         let er = take(5 * d); let tp = take(d * NT);
@@ -148,7 +154,7 @@ impl TLayout {
         let w1 = take(ff * d); let b1 = take(ff); let w2 = take(d * ff); let b2 = take(d);
         let g2 = take(d); let c2 = take(d);
         let rb = take(nh * (nb + 1));
-        let o = take(f * d); let ob = take(kc * d);
+        let o = take(if no_o { 0 } else { f * d }); let ob = take(kc * d);
         Self { er, tp, wq, bq, wk, wv, kn, vn, wo, bo, g1, c1, w1, b1, w2, b2, g2, c2, rb, o, ob, len: p }
     }
 }
@@ -319,7 +325,7 @@ impl Net {
         let (d, nh, nb) = (cfg.d, cfg.n_head, cfg.n_bucket);
         assert!(d % nh == 0, "D must be a multiple of NHEAD");
         assert!(nb >= 2);
-        let lay = TLayout::new(d, cfg.ffn, nh, nb, cfg.n_feat, cfg.n_class);
+        let lay = TLayout::new(d, cfg.ffn, nh, nb, cfg.n_feat, cfg.n_class, cfg.no_o);
         let bkt = (0..NDAY).map(|g| if g == 0 { 0 } else { (1 + (2.0 * (g as f64).log2()).floor() as usize).min(nb - 1) as u16 }).collect();
         let tau = 2.0 * std::f32::consts::PI;
         let mut phi_a = vec![0.0f32; NDAY * 8];
@@ -608,7 +614,7 @@ impl Net {
             s[c] = self.ck[c] + bu[c] + sp.bi[i * kc + c] + dot(&w[l.ob + c * d..l.ob + (c + 1) * d], z);
         }
         for k in 0..f {
-            let pk = pu[k] + dot(&w[l.o + k * d..l.o + (k + 1) * d], z);
+            let pk = pu[k] + if self.cfg.no_o { z[k] } else { dot(&w[l.o + k * d..l.o + (k + 1) * d], z) };
             for c in 0..kc { s[c] += sp.qi[(i * kc + c) * f + k] * pk; }
         }
         s
@@ -619,7 +625,8 @@ impl Net {
     fn head_err(&self, w: &[f32], sp: &Sp, pu: &[f32], bu: &[f32], b: &mut Blk, tr: &Tr) -> (f64, f64) {
         let c = &self.cfg;
         let (kc, f, d, l, nt) = (c.n_class, c.n_feat, c.d, self.lay, b.nt);
-        gemm(nt, d, f, 1.0, &b.z, d, 1, &w[l.o..], 1, d, 0.0, &mut b.pk, f);
+        if c.no_o { b.pk[..nt * f].copy_from_slice(&b.z[..nt * d]); } // NO_O: p_u + z (F = D)
+        else { gemm(nt, d, f, 1.0, &b.z, d, 1, &w[l.o..], 1, d, 0.0, &mut b.pk, f); }
         let (mut loss, mut se) = (0.0f64, 0.0f64);
         for j in 0..nt {
             let (i, t) = (b.t_item[j], b.t_tr[j]);
@@ -675,8 +682,13 @@ impl Net {
                 axpy(&mut dw[l.ob + k * d..l.ob + (k + 1) * d], ek, &b.z[j * d..(j + 1) * d]);
             }
         }
-        gemm(nt, f, d, 1.0, &b.eq, f, 1, &w[l.o..], d, 1, 1.0, &mut b.dz, d);
-        gemm(f, nt, d, 1.0, &b.eq, 1, f, &b.z, d, 1, 1.0, &mut dw[l.o..], d);
+        if c.no_o {
+            // NO_O: dz += Σ_k e_k q_{i,k} (eq), no O
+            for (g, &e) in b.dz[..nt * d].iter_mut().zip(&b.eq) { *g += e; }
+        } else {
+            gemm(nt, f, d, 1.0, &b.eq, f, 1, &w[l.o..], d, 1, 1.0, &mut b.dz, d);
+            gemm(f, nt, d, 1.0, &b.eq, 1, f, &b.z, d, 1, 1.0, &mut dw[l.o..], d);
+        }
         // LN2 -> dr2 (in dz)
         ln_back(nt, d, &b.xh2, &b.rs2, &w[l.g2..l.g2 + d], &mut b.dz, dw, l.g2, l.c2);
         // FFN
@@ -1155,12 +1167,12 @@ impl TfmModel {
         let us: Vec<usize> = (0..tr.n_users).filter(|&u| (30..=120).contains(&(offs[u + 1] - offs[u]))).take(6).collect();
         assert!(us.len() == 6, "gradcheck: not enough users");
         let c0 = self.net.cfg;
-        let (f, d, kc, ff) = (c0.n_feat, c0.d, c0.n_class, c0.ffn);
+        let (d, kc, ff) = (c0.d, c0.n_class, c0.ffn);
         let l = self.net.lay;
         // non-degenerate point: larger O, q; random w_b, rb, null slot, LN γ/β, biases
         let mut rng = StdRng::seed_from_u64(7);
         let nrm = Normal::<f32>::new(0.0, 1.0).unwrap();
-        for p in l.o..l.o + f * d { self.w[p] *= 30.0; }
+        for p in l.o..l.ob { self.w[p] *= 30.0; }
         for v in self.sp.qi.iter_mut() { *v *= 30.0; }
         for (a, b, s, off) in [(l.ob, l.ob + kc * d, 0.1, 0.0), (l.rb, l.o, 0.3, 0.0), (l.kn, l.wo, 0.3, 0.0),
                                (l.g1, l.g1 + d, 0.2, 1.0), (l.c1, l.c1 + d, 0.1, 0.0), (l.g2, l.g2 + d, 0.2, 1.0),
@@ -1227,6 +1239,7 @@ impl TfmModel {
             }
         }
         for (name, a, b) in blocks.into_iter().map(|(n, a, b)| (n.to_string(), a, b)).chain(sblocks) {
+            if b <= a { continue; } // O with NO_O=1
             let mut rels: Vec<f64> = Vec::new();
             let (mut num2, mut diff2) = (0.0f64, 0.0f64);
             for p in (a..b).step_by(step) {
@@ -1320,9 +1333,10 @@ impl Regressor for TfmModel {
         put(&mut w, l.wq, d * d, sd); put(&mut w, l.wk, d * d, sd); put(&mut w, l.wv, d * d, sd); put(&mut w, l.wo, d * d, sd);
         put(&mut w, l.w1, ff * d, (2.0 / d as f32).sqrt());
         put(&mut w, l.w2, d * ff, 0.5 / (ff as f32).sqrt());
-        put(&mut w, l.o, f * d, cfg.sigma_o);
+        if !cfg.no_o { put(&mut w, l.o, f * d, cfg.sigma_o); }
         w[l.g1..l.g1 + d].fill(1.0);
-        w[l.g2..l.g2 + d].fill(1.0);
+        // NO_O: z enters the head as is, so LN2's γ starts at the scale O z had (SIGMA_O sqrt D)
+        w[l.g2..l.g2 + d].fill(if cfg.no_o { cfg.sigma_o * (d as f32).sqrt() } else { 1.0 });
         for (li, &sl) in net.sl.iter().enumerate() {
             // each self-attention layer: own RNG stream, so the rest starts as with fewer layers
             let mut rng2 = StdRng::seed_from_u64(cfg.seed ^ 0x5E1F_A77E_0000_0002 ^ ((li as u64) << 40));
@@ -1360,7 +1374,7 @@ impl Regressor for TfmModel {
 
     fn subscore_names(&self) -> Vec<String> { ["bias", "mf", "tfm"].iter().map(|s| s.to_string()).collect() }
 
-    /// bias = μ + b_u + b_i, mf = q_i · p_u, tfm = w_b · z + q_i · O z (K = 1 only).
+    /// bias = μ + b_u + b_i, mf = q_i · p_u, tfm = w_b · z + q_i · O z (NO_O=1: q_i · z) (K = 1 only).
     fn predict_subscores(&self, u: usize, i: usize, day: i32) -> ndarray::Array1<f32> {
         let (f, d, l) = (self.net.cfg.n_feat, self.net.cfg.d, self.net.lay);
         let z = self.z_for(u, i, day).expect("tfm: no state for a prediction row");
@@ -1370,7 +1384,7 @@ impl Regressor for TfmModel {
         for k in 0..f {
             let q = self.sp.qi[i * f + k];
             mf += q * self.pu[u * f + k];
-            tf += q * dot(&self.w[l.o + k * d..l.o + (k + 1) * d], z);
+            tf += q * if self.net.cfg.no_o { z[k] } else { dot(&self.w[l.o + k * d..l.o + (k + 1) * d], z) };
         }
         ndarray::Array1::from_vec(vec![bias, mf, tf])
     }
@@ -1485,6 +1499,11 @@ pub fn config(args: &LabArgs) -> TfmConfig {
         },
         n_class: if ce { NC } else { 1 },
         layers: { let n: usize = ev("LAYERS", 1); assert!(n >= 1, "LAYERS must be >= 1"); n },
+        no_o: {
+            let no_o = ev("NO_O", 0usize) == 1;
+            assert!(!no_o || ev("NFEAT", 100usize) == d, "NO_O=1 needs NFEAT == D (q_i · (p_u + z)): NFEAT {} D {d}", ev("NFEAT", 100usize));
+            no_o
+        },
     }
 }
 
