@@ -28,6 +28,7 @@
 # 2026-12-25: + the tuned transformers s3-tfm-hpo18 / s3-tfm-hpo30: -> 0.854488.
 # 2026-12-27: + the transformers of split_1 (s1-tfm-d64) and split_4 (s4-tfm-l3): -> 0.854326.
 # 2026-12-29: + split_3's CE-head transformer s3-tfm-ce and split_4's s4-tfm-c2: -> 0.854159.
+# 2026-12-31: + split_3's record transformers s3-tfm-rec-a / rec-b / rec-c, s3-tfm-hpo18 / hpo30 retired: -> 0.853963.
 [[ensemble]]
 name        = "cross1"
 default     = true
@@ -66,15 +67,15 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 "4/stackblend" = { quiz = 0.857468 }
 "3/tx" = { quiz = 0.864459 }
 "3/rbm" = { quiz = 0.869937 }
-"3/nn" = { quiz = 0.862589 }
+"3/nn" = { quiz = 0.861431 }
 "3/other" = { quiz = 0.873464 }
 "3/gbmblend" = { quiz = 0.860124 }
 "3/mlpblend" = { quiz = 0.858371 }
 "3/fwlsblend" = { quiz = 0.856576 }
 "1/*" = { quiz = 0.855967 }
 "4/*" = { quiz = 0.855824 }
-"3/*" = { quiz = 0.855338 }
-ensemble = { quiz = 0.854159 }
+"3/*" = { quiz = 0.854945 }
+ensemble = { quiz = 0.853963 }
 
 # Split_4 only, fitted on the probe_4 labels (2026-12-17): split_4's 136 base columns, its first-level blends
 # (split_1's recipe + split_2's fwls / latent recipes) and the 2 stacked blends.
@@ -133,12 +134,12 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 [ensemble.expected]
 tx = { probe = 0.867076, quiz = 0.864655 }
 rbm = { probe = 0.872366, quiz = 0.870101 }
-nn = { probe = 0.863893, quiz = 0.862812 }
+nn = { probe = 0.862914, quiz = 0.861615 }
 other = { probe = 0.875873, quiz = 0.873686 }
 gbmblend = { probe = 0.862112, quiz = 0.860185 }
 mlpblend = { probe = 0.860378, quiz = 0.858413 }
 fwlsblend = { probe = 0.858093, quiz = 0.856615 }
-ensemble = { probe = 0.856840, quiz = 0.855584 }
+ensemble = { probe = 0.856518, quiz = 0.855193 }
 
 # Split_1 only, fitted on the probe labels: the single-split bench of split_1 (the old split's
 # train / probe, rebuilt as pipeline-1.toml jobs): the base columns (154 since 2026-11-19), their 20 blends and the
@@ -200,9 +201,9 @@ groups = ["tx", "rbm", "nn", "other"]
 [ensemble.expected]
 tx = { probe = 0.867076, quiz = 0.864655 }
 rbm = { probe = 0.872366, quiz = 0.870101 }
-nn = { probe = 0.863893, quiz = 0.862812 }
+nn = { probe = 0.862914, quiz = 0.861615 }
 other = { probe = 0.875873, quiz = 0.873686 }
-ensemble = { probe = 0.859567, quiz = 0.858110 }
+ensemble = { probe = 0.859050, quiz = 0.857454 }
 
 # What a delta is worth, measured by dropping columns from the blend. Printed
 # next to a measured gain, because the numbers are smaller than they look.

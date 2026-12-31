@@ -321,20 +321,9 @@ jobtype = "s3model"
 runner = "tfm"
 env = "D=32 NHEAD=4 W=256 LAYERS=2 EPOCHS=30 AVG_START=10 PAR_PHASES=1"
 
-# Transformer, tuned (2026-12-25, user): the HPO winners of preds_lab/tfmlab (screening at W=128, 12 epochs): D=48,
-# T_DECAY=0.9, REG_I / REG_U / REG_E halved; W=256, LAYERS=2. Two columns, both kept: they blend well with
-# s3-tfm-l2w256 and each other. s3-tfm-hpo18: 18 epochs, SEED=65 (probe_3 0.87355, quiz 0.87167 alone);
-# s3-tfm-hpo30: 30 epochs, seed 64 (probe_3 best at epoch 17, then overfits: quiz 0.87337 alone, but -4.9e-5
-# next to the other two). Outputs of lab-tfm-hpo18-s65 (run with SAVE_EPOCHS=1, output only) / lab-tfm-hpo-w256.
-[jobs."s3-tfm-hpo18"]
-jobtype = "s3model"
-runner = "tfm"
-env = "D=48 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=18 AVG_START=10 SEED=65 PAR_PHASES=1"
-
-[jobs."s3-tfm-hpo30"]
-jobtype = "s3model"
-runner = "tfm"
-env = "D=48 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=30 AVG_START=10 PAR_PHASES=1"
+# Transformer, tuned (2026-12-25 .. 2026-12-31, user): s3-tfm-hpo18 / s3-tfm-hpo30 (D=48, T_DECAY=0.9, halved regs)
+# were retired on 2026-12-31: a forward selection over the split_3 transformers (preds_lab/tfmlab/tfmsel.txt) put
+# them last (together -5e-6 on cross1). Lab copies: preds_lab/lab-tfm-hpo18-s65.*, lab-tfm-hpo-w256.*.
 
 # Transformer, CE head (2026-12-29, user): the tuned recipe with the 5-class softmax head (CE=1) and a global-norm
 # clip of the dense gradient (CLIP_T=1), SEED=68: probe_3 0.87171, quiz 0.87152 alone; s3 0.855786 -> 0.855584.
@@ -343,6 +332,27 @@ env = "D=48 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.0
 jobtype = "s3model"
 runner = "tfm"
 env = "D=48 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=18 AVG_START=10 CE=1 CLIP_T=1 SEED=68 PAR_PHASES=1"
+
+# Transformer, record runs (2026-12-31, user): the tuned recipe widened, NFEAT=200, 16 epochs, uniform averaging from
+# epoch 8; single-model quiz below 0.87 (the epoch with the best probe_3 in parentheses). Outputs of lab-tfm-rec-a/b/c
+# (run with SAVE_EPOCHS=1, output only; the columns are the epoch-16 ones the selection was measured with).
+# s3-tfm-rec-a: D=64, SEED=81: probe_3 0.87120, quiz 0.86939 (e15 0.86938).
+# s3-tfm-rec-b: D=64, CE=1 CLIP_T=1, SEED=82: probe_3 0.87080, quiz 0.86951.
+# s3-tfm-rec-c: D=96, SEED=83: quiz 0.86878 (e15 0.86871), the best single transformer.
+[jobs."s3-tfm-rec-a"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=64 NFEAT=200 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=16 AVG_START=8 SEED=81 PAR_PHASES=1"
+
+[jobs."s3-tfm-rec-b"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=64 NFEAT=200 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=16 AVG_START=8 CE=1 CLIP_T=1 SEED=82 PAR_PHASES=1"
+
+[jobs."s3-tfm-rec-c"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=96 NFEAT=200 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=16 AVG_START=8 SEED=83 PAR_PHASES=1"
 
 [jobs."s3-mf60"]
 jobtype = "s3model_base"

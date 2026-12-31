@@ -21,11 +21,11 @@ order of the dataset it is named after, plus the training logs and configs.
 | --- | ---: | ---: | --- |
 | `preds_1/` | 1499 | 10.69 GB | split_1: `probe` and `qual` predictions, with `.out` logs |
 | `preds_1/{lat,vf,vf0,vfx}/` | 772 | 6.52 GB | split_1 blend inputs: latent factors and voting (context) features |
-| `preds_3/` | 838 | 5.61 GB | split_3: `probe_3` and `qual` predictions, with logs |
+| `preds_3/` | 841 | 5.63 GB | split_3: `probe_3` and `qual` predictions, with logs |
 | `preds_3/{lat,vf,vf0,vfx}/` | 612 | 5.60 GB | split_3 blend inputs |
 | `preds_4/` | 650 | 3.58 GB | split_4: `probe_4` and `qual` predictions, with logs |
 | `preds_4/{lat,vf,vf0,vfx}/` | 612 | 4.83 GB | split_4 blend inputs |
-| total | 4983 | 36.84 GB | |
+| total | 4986 | 36.85 GB | |
 
 The store holds exactly what the pipeline manifests reference, plus the logs and
 configs beside them. Columns that no current job consumes are not kept here,
@@ -46,7 +46,7 @@ different probe set from the training ratings, and all of them share the final
 
 The `qual` predictions are the Netflix qualifying set, and they are what a
 submission would be built from. The headline blend, `cross1`, combines
-split_1, split_4 and split_3 on the quiz half of qual (quiz RMSE 0.854159).
+split_1, split_4 and split_3 on the quiz half of qual (quiz RMSE 0.853963).
 
 split_4 replaced split_2 (`preds_2`, `pipeline-2.toml`) in `cross1` on 2026-12-17.
 The two hold the same ratings, but split_2's train was not sorted by date within a

@@ -173,11 +173,12 @@ nn_part2 = [
 # Not an input of the existing blends either. On quiz: s3 0.856581 -> 0.856048, cross1 0.855056 -> 0.854696.
 nn_part3 = [
     "s3-tfm-l2w256",
-    # 2026-12-25: the tuned transformers (D=48, T_DECAY=0.9, halved regs): cross1 0.854696 -> 0.854488
-    "s3-tfm-hpo18",
-    "s3-tfm-hpo30",
     # 2026-12-29: the CE-head transformer
     "s3-tfm-ce",
+    # 2026-12-31: the record runs (s3-tfm-hpo18 / hpo30 retired the same day, preds_lab/tfmlab/tfmsel.txt)
+    "s3-tfm-rec-a",
+    "s3-tfm-rec-b",
+    "s3-tfm-rec-c",
 ]
 
 other = [
