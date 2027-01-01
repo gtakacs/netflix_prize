@@ -39,6 +39,12 @@
 // γ starts at SIGMA_O sqrt D (the scale of O z at init; with γ = 1 the unit-variance z diverged). SUBSCORES:
 // mf = q_i · p_u, tfm = w_b · z + q_i · z (the parts still sum to the column).
 //
+// NO_PU=1 / NO_BU=1 (default 0): the user is defined by its rating
+// sequence only. NO_PU drops p_u (r̂ = μ + b_u + b_i + w_b · z + q_i · O z, NO_O: q_i · z; CE per class),
+// NO_BU drops b_{u,k}. Not allocated, updated, merged or averaged; both start at 0 otherwise, with no
+// RNG draw, so every other parameter starts exactly as without the knobs. SUBSCORES keeps its three
+// parts: mf is 0 with NO_PU, bias has no b_u with NO_BU (they still sum to the column).
+//
 // Attention. NHEAD heads of size D/NHEAD: Q = W_q x_q + b_q, K = W_k x_k, V = W_v x_k,
 //   s_{h,k} = Q_h · K_{h,k} / sqrt(D/NHEAD) + rb[h, bucket(d - d_k)],   α = softmax over {null, ctx}
 // with a learned per-head relative-time bias (T5/ALiBi-like): bucket(0) = 0, bucket(g) =
@@ -87,7 +93,7 @@
 // SEED (64) LR_T (1e-3) WARMUP (1000) T_DECAY (LR_DECAY) REG_T (0) CLIP_T (0 = off) LR_U LR_I LR_UB
 // LR_IB REG_U REG_I LR_E REG_E LR_DECAY ERR_CLIP SIGMA_I SIGMA_E SIGMA_O (gru.rs's defaults) AVG_START
 // AVG_EMA MERGE MERGE_POW CE SUBSCORES CLASS_COLS DAY_SORT PAR_PHASES EVAL_EVERY RAW_CURVE QUIZ_CURVE
-// SAVE_EPOCHS (all as in gru.rs) SAVE_TRAIN (0) LAYERS (1) NO_O (0).
+// SAVE_EPOCHS (all as in gru.rs) SAVE_TRAIN (0) LAYERS (1) NO_O (0) NO_PU (0) NO_BU (0).
 
 use crate::gru::{self, NC, SeqModel, axpy, ce_loss, dot, ev, gemm, has_knob, ptag, rclass, softmax5, user_order, user_rng};
 use crate::{Dataset, MaskedDataset, Regressor, Split, calc_gbias, calc_user_offsets, get_users, lab::LabArgs, rmse_from_preds, gen_preds_parallel};
@@ -128,6 +134,8 @@ pub struct TfmConfig {
     n_class: usize,
     layers: usize,   // LAYERS: N >= 2 = N - 1 stacked causal self-attention layers over the tokens first
     no_o: bool,      // NO_O=1: the head uses z itself (NFEAT == D) instead of O z
+    no_pu: bool,     // NO_PU=1: no user factor p_u
+    no_bu: bool,     // NO_BU=1: no user bias b_{u,k}
 }
 
 /// Offsets of the dense blocks inside `TfmModel::w`. Matrices are [out, in] row-major.
@@ -611,10 +619,12 @@ impl Net {
         let (kc, f, d, l) = (self.cfg.n_class, self.cfg.n_feat, self.cfg.d, self.lay);
         let mut s = [0.0f32; NC];
         for c in 0..kc {
-            s[c] = self.ck[c] + bu[c] + sp.bi[i * kc + c] + dot(&w[l.ob + c * d..l.ob + (c + 1) * d], z);
+            let buc = if bu.is_empty() { 0.0 } else { bu[c] }; // NO_BU
+            s[c] = self.ck[c] + buc + sp.bi[i * kc + c] + dot(&w[l.ob + c * d..l.ob + (c + 1) * d], z);
         }
         for k in 0..f {
-            let pk = pu[k] + if self.cfg.no_o { z[k] } else { dot(&w[l.o + k * d..l.o + (k + 1) * d], z) };
+            let zk = if self.cfg.no_o { z[k] } else { dot(&w[l.o + k * d..l.o + (k + 1) * d], z) };
+            let pk = if pu.is_empty() { zk } else { pu[k] + zk }; // NO_PU
             for c in 0..kc { s[c] += sp.qi[(i * kc + c) * f + k] * pk; }
         }
         s
@@ -636,7 +646,8 @@ impl Net {
             let mut s = [0.0f32; NC];
             for cc in 0..kc {
                 let qr = (i * kc + cc) * f;
-                s[cc] = self.ck[cc] + bu[cc] + sp.bi[i * kc + cc] + dot(&w[l.ob + cc * d..l.ob + (cc + 1) * d], z) + dot(&sp.qi[qr..qr + f], pk);
+                let buc = if bu.is_empty() { 0.0 } else { bu[cc] }; // NO_BU
+                s[cc] = self.ck[cc] + buc + sp.bi[i * kc + cc] + dot(&w[l.ob + cc * d..l.ob + (cc + 1) * d], z) + dot(&sp.qi[qr..qr + f], pk);
             }
             let mut e = [0.0f32; NC];
             if kc > 1 {
@@ -778,8 +789,8 @@ impl Net {
                 dbu[k] += e[k];
             }
         }
-        for k in 0..kc { bu[k] -= lr * c.lr_ub * dbu[k]; }
-        for kf in 0..f {
+        for k in 0..bu.len() { bu[k] -= lr * c.lr_ub * dbu[k]; } // (empty with NO_BU)
+        for kf in 0..pu.len() { // (empty with NO_PU)
             let mut g = 0.0f32;
             for j in 0..nt { g += b.eq[j * f + kf]; }
             pu[kf] -= lr * c.lr_u * (g + c.reg_u * nt as f32 * pu[kf]);
@@ -900,8 +911,10 @@ impl Wk {
             let (j0, j1) = (self.pos, self.ord.len().min(self.pos + c.block));
             net.fill_train(&mut self.b, tr, &self.ord, j0, j1, ufirst[u]);
             // SAFETY: the users of different workers are disjoint, so are their p_u, b_u rows
+            // NO_PU / NO_BU: empty rows (the arrays are not allocated)
+            let (fu, ku) = (if c.no_pu { 0 } else { f }, if c.no_bu { 0 } else { kc });
             let (pu, bu) = unsafe {
-                (std::slice::from_raw_parts_mut(up.get().add(u * f), f), std::slice::from_raw_parts_mut(ub.get().add(u * kc), kc))
+                (std::slice::from_raw_parts_mut(up.get().add(u * fu), fu), std::slice::from_raw_parts_mut(ub.get().add(u * ku), ku))
             };
             let (lo, se) = net.train_block(&self.w, &mut self.sp, pu, bu, &mut self.b, &mut self.dw, tr, lr);
             self.loss += lo;
@@ -1071,9 +1084,20 @@ impl TfmModel {
     }
 
     fn head_at(&self, u: usize, i: usize, day: i32) -> [f32; NC] {
-        let (f, kc) = (self.net.cfg.n_feat, self.net.cfg.n_class);
         let z = self.z_for(u, i, day).expect("tfm: no state for a prediction row (compute_states not run on this set)");
-        self.net.head(&self.w, &self.sp, &self.pu[u * f..(u + 1) * f], &self.bu[u * kc..(u + 1) * kc], i, z)
+        self.net.head(&self.w, &self.sp, self.pu_of(u), self.bu_of(u), i, z)
+    }
+
+    /// p_u of user u (empty with NO_PU).
+    fn pu_of(&self, u: usize) -> &[f32] {
+        let f = self.net.cfg.n_feat;
+        if self.pu.is_empty() { &[] } else { &self.pu[u * f..(u + 1) * f] }
+    }
+
+    /// b_{u,k} of user u (empty with NO_BU).
+    fn bu_of(&self, u: usize) -> &[f32] {
+        let kc = self.net.cfg.n_class;
+        if self.bu.is_empty() { &[] } else { &self.bu[u * kc..(u + 1) * kc] }
     }
 
     fn swap_avg(&mut self) {
@@ -1118,7 +1142,7 @@ impl TfmModel {
             let mut ord = Vec::new();
             let mut rng = StdRng::seed_from_u64(seed ^ (u as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
             user_order(&mut ord, trv.dates, trv.items, a, e, &mut rng);
-            let (pu, bu) = (&self.pu[u * f..(u + 1) * f], &self.bu[u * kc..(u + 1) * kc]);
+            let (pu, bu) = (self.pu_of(u), self.bu_of(u));
             let mut j0 = 0;
             while j0 < ord.len() {
                 let j1 = ord.len().min(j0 + c.block);
@@ -1146,14 +1170,13 @@ impl TfmModel {
 
     /// Loss of user u's training ratings in `ord`, forward only, blocks of `block` targets.
     fn user_loss(&self, tr: &Tr, u: usize, ord: &[usize], block: usize, b: &mut Blk) -> f64 {
-        let (f, kc) = (self.net.cfg.n_feat, self.net.cfg.n_class);
         let mut loss = 0.0;
         let mut j0 = 0;
         while j0 < ord.len() {
             let j1 = ord.len().min(j0 + block);
             self.net.fill_train(b, tr, ord, j0, j1, self.ufirst[u]);
             self.net.forward(&self.w, &self.sp.ei, b);
-            loss += self.net.head_err(&self.w, &self.sp, &self.pu[u * f..(u + 1) * f], &self.bu[u * kc..(u + 1) * kc], b, tr).0;
+            loss += self.net.head_err(&self.w, &self.sp, self.pu_of(u), self.bu_of(u), b, tr).0;
             j0 = j1;
         }
         loss
@@ -1354,7 +1377,8 @@ impl Regressor for TfmModel {
         let ufirst = (0..tr.n_users).map(|u| if offs[u + 1] > offs[u] { tr.dates[offs[u]] } else { i16::MAX }).collect();
         let wlen = w.len();
         Self {
-            net, bu: vec![0.0; tr.n_users * kc], pu: vec![0.0; tr.n_users * f],
+            net, bu: if cfg.no_bu { Vec::new() } else { vec![0.0; tr.n_users * kc] },
+            pu: if cfg.no_pu { Vec::new() } else { vec![0.0; tr.n_users * f] },
             sp: Sp { qi, bi: vec![0.0; tr.n_items * kc], ei }, w, am: vec![0.0; wlen], av: vec![0.0; wlen], step: 0,
             epoch_lr: 1.0, epoch_lr_t: 1.0, ufirst, pkey: Vec::new(), pz: Vec::new(),
             avg: None, avg_n: 0, swapped: false,
@@ -1374,16 +1398,16 @@ impl Regressor for TfmModel {
 
     fn subscore_names(&self) -> Vec<String> { ["bias", "mf", "tfm"].iter().map(|s| s.to_string()).collect() }
 
-    /// bias = μ + b_u + b_i, mf = q_i · p_u, tfm = w_b · z + q_i · O z (NO_O=1: q_i · z) (K = 1 only).
+    /// bias = μ + b_u + b_i (NO_BU: no b_u), mf = q_i · p_u (NO_PU: 0), tfm = w_b · z + q_i · O z (NO_O=1: q_i · z) (K = 1 only).
     fn predict_subscores(&self, u: usize, i: usize, day: i32) -> ndarray::Array1<f32> {
         let (f, d, l) = (self.net.cfg.n_feat, self.net.cfg.d, self.net.lay);
         let z = self.z_for(u, i, day).expect("tfm: no state for a prediction row");
-        let bias = self.net.ck[0] + self.bu[u] + self.sp.bi[i];
+        let bias = self.net.ck[0] + self.bu_of(u).first().copied().unwrap_or(0.0) + self.sp.bi[i];
         let mut tf = dot(&self.w[l.ob..l.ob + d], z);
         let mut mf = 0.0f32;
         for k in 0..f {
             let q = self.sp.qi[i * f + k];
-            mf += q * self.pu[u * f + k];
+            if !self.pu.is_empty() { mf += q * self.pu[u * f + k]; } // NO_PU: mf = 0
             tf += q * if self.net.cfg.no_o { z[k] } else { dot(&self.w[l.o + k * d..l.o + (k + 1) * d], z) };
         }
         ndarray::Array1::from_vec(vec![bias, mf, tf])
@@ -1504,6 +1528,8 @@ pub fn config(args: &LabArgs) -> TfmConfig {
             assert!(!no_o || ev("NFEAT", 100usize) == d, "NO_O=1 needs NFEAT == D (q_i · (p_u + z)): NFEAT {} D {d}", ev("NFEAT", 100usize));
             no_o
         },
+        no_pu: ev("NO_PU", 0usize) == 1,
+        no_bu: ev("NO_BU", 0usize) == 1,
     }
 }
 
