@@ -275,6 +275,9 @@ fwlsblend_part2 = [
 fwlsblend_part3 = [
     "fwls5-s1",
     "fwls38k16-s2",
+    # 2027-01-02: the same two with the transformers among the inputs
+    "fwls5t-s1",
+    "fwls38k16t-s2",
     "fwls38k8-s1",
     "fwls3-s1",
     "fwls4-s1",

@@ -179,6 +179,9 @@ fwlsblend = [
     "s4-fwls5-s1",
     "s4-fwls38k8-s1",
     "s4-fwls38k16-s2",
+    # 2027-01-02: fwls38k16 / fwls5 with the transformers among the inputs
+    "s4-fwls38k16t-s2",
+    "s4-fwls5t-s1",
     "s4-fwls3-s1",
     "s4-fwls4-s1",
     # night blend lab 2026-12-18: split_1's fwls46k8, latent-context fwls and the vfeat0 fwlsb57k8v0

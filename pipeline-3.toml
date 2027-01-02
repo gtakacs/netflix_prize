@@ -1800,3 +1800,22 @@ voting = ["vf1_core", "lattx"]
 seeds = [1]
 inputs_from = ["vfeat1", "predfeatlat", "fwls46k8"]
 extra_args = ["--cv", "std", "--folds", "4", "--resid", "fwls46k8-s1"]
+
+# Blends with the transformers among their inputs (2027-01-02, user): the fwls38k16 / fwls5 recipes re-run now that
+# the base groups hold the transformer columns (the old blends were fitted before them). Outputs of the lab runs
+# of preds_lab/tfmlab/blendB.sh (same arguments). cross1 with the six: 0.853817 -> 0.853568.
+[jobs."fwls38k16t"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend"]
+voting = ["fwls38"]
+seeds = [2]
+inputs_from = ["vfeat1", "predfeat", "gbr2x", "gbc2x", "gbr4x", "gbc2k4", "gbc2lk4", "mlpr2x", "mlpc3x", "mlpr2o", "mlpc3o", "mlpr3x", "mlpr3k4", "mlpr3vk4", "mlpr3lk4", "mlpr3lak4", "s3-tfm-l2w256", "s3-tfm-ce", "s3-tfm-rec-a", "s3-tfm-rec-b", "s3-tfm-rec-c"]
+extra_args = ["--lambda", "10000", "--folds", "16", "--solver", "lapack"]
+
+[jobs."fwls5t"]
+jobtype = "fwlsblend"
+groups = ["tx", "rbm", "nn", "other"]
+voting = ["fwls5"]
+seeds = [1]
+inputs_from = ["vfeat1", "s3-tfm-l2w256", "s3-tfm-ce", "s3-tfm-rec-a", "s3-tfm-rec-b", "s3-tfm-rec-c"]
+extra_args = ["--lambda", "100", "--in-clip", "0,6"]

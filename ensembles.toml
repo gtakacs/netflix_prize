@@ -29,7 +29,8 @@
 # 2026-12-27: + the transformers of split_1 (s1-tfm-d64) and split_4 (s4-tfm-l3): -> 0.854326.
 # 2026-12-29: + split_3's CE-head transformer s3-tfm-ce and split_4's s4-tfm-c2: -> 0.854159.
 # 2026-12-31: + split_3's record transformers s3-tfm-rec-a / rec-b / rec-c, s3-tfm-hpo18 / hpo30 retired: -> 0.853963.
-# 2027-01-02: + the record-recipe transformers of split_1 (s1-tfm-rec-d96 / rec-ce) and split_4 (s4-tfm-rec-d96ce): -> 0.853817.
+# 2027-01-02: + the record-recipe transformers of split_1 (s1-tfm-rec-d96 / rec-ce) and split_4 (s4-tfm-rec-d96ce): -> 0.853817;
+# + fwls38k16t / fwls5t on every split (the fwls38k16 / fwls5 recipes with the transformers among the inputs): -> 0.853568.
 [[ensemble]]
 name        = "cross1"
 default     = true
@@ -56,15 +57,15 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 "1/other" = { quiz = 0.872622 }
 "1/gbmblend" = { quiz = 0.860070 }
 "1/mlpblend" = { quiz = 0.858714 }
-"1/fwlsblend" = { quiz = 0.857992 }
-"1/stackblend" = { quiz = 0.857409 }
+"1/fwlsblend" = { quiz = 0.856018 }
+"1/stackblend" = { quiz = 0.855588 }
 "4/tx" = { quiz = 0.864935 }
 "4/rbm" = { quiz = 0.871303 }
 "4/nn" = { quiz = 0.861578 }
 "4/other" = { quiz = 0.877118 }
 "4/gbmblend" = { quiz = 0.859457 }
 "4/mlpblend" = { quiz = 0.858150 }
-"4/fwlsblend" = { quiz = 0.857147 }
+"4/fwlsblend" = { quiz = 0.855440 }
 "4/stackblend" = { quiz = 0.857468 }
 "3/tx" = { quiz = 0.864459 }
 "3/rbm" = { quiz = 0.869937 }
@@ -72,11 +73,11 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 "3/other" = { quiz = 0.873464 }
 "3/gbmblend" = { quiz = 0.860124 }
 "3/mlpblend" = { quiz = 0.858371 }
-"3/fwlsblend" = { quiz = 0.856576 }
-"1/*" = { quiz = 0.855392 }
-"4/*" = { quiz = 0.855403 }
-"3/*" = { quiz = 0.854945 }
-ensemble = { quiz = 0.853817 }
+"3/fwlsblend" = { quiz = 0.854967 }
+"1/*" = { quiz = 0.855206 }
+"4/*" = { quiz = 0.855234 }
+"3/*" = { quiz = 0.854740 }
+ensemble = { quiz = 0.853568 }
 
 # Split_4 only, fitted on the probe_4 labels (2026-12-17): split_4's 136 base columns, its first-level blends
 # (split_1's recipe + split_2's fwls / latent recipes) and the 2 stacked blends.
@@ -97,9 +98,9 @@ nn = { probe = 0.858127, quiz = 0.861494 }
 other = { probe = 0.874845, quiz = 0.877347 }
 gbmblend = { probe = 0.856840, quiz = 0.859464 }
 mlpblend = { probe = 0.855712, quiz = 0.858158 }
-fwlsblend = { probe = 0.854745, quiz = 0.857256 }
+fwlsblend = { probe = 0.852858, quiz = 0.855560 }
 stackblend = { probe = 0.854953, quiz = 0.857467 }
-ensemble = { probe = 0.852774, quiz = 0.855646 }
+ensemble = { probe = 0.852630, quiz = 0.855523 }
 
 # Split_4 base predictors only (no blend columns), fitted on probe_4.
 [[ensemble]]
@@ -139,8 +140,8 @@ nn = { probe = 0.862914, quiz = 0.861615 }
 other = { probe = 0.875873, quiz = 0.873686 }
 gbmblend = { probe = 0.862112, quiz = 0.860185 }
 mlpblend = { probe = 0.860378, quiz = 0.858413 }
-fwlsblend = { probe = 0.858093, quiz = 0.856615 }
-ensemble = { probe = 0.856518, quiz = 0.855193 }
+fwlsblend = { probe = 0.856456, quiz = 0.855012 }
+ensemble = { probe = 0.856293, quiz = 0.854987 }
 
 # Split_1 only, fitted on the probe labels: the single-split bench of split_1 (the old split's
 # train / probe, rebuilt as pipeline-1.toml jobs): the base columns (154 since 2026-11-19), their 20 blends and the
@@ -165,9 +166,9 @@ nn = { probe = 0.870655, quiz = 0.862069 }
 other = { probe = 0.881932, quiz = 0.872802 }
 gbmblend = { probe = 0.868985, quiz = 0.860076 }
 mlpblend = { probe = 0.867514, quiz = 0.858820 }
-fwlsblend = { probe = 0.867175, quiz = 0.858027 }
-stackblend = { probe = 0.866518, quiz = 0.857413 }
-ensemble = { probe = 0.864539, quiz = 0.855700 }
+fwlsblend = { probe = 0.865178, quiz = 0.856046 }
+stackblend = { probe = 0.864571, quiz = 0.855588 }
+ensemble = { probe = 0.864265, quiz = 0.855491 }
 
 # Split_1 base predictors only (no blend columns), fitted on probe.
 [[ensemble]]

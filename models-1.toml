@@ -190,6 +190,7 @@ stackblend = [
     "gbr3rk4-s1",
     # night blend lab 2026-12-18: split_2's fwls38 recipe on the base + the gbm / mlp blends
     "fwls38k16-s2",
+    "fwls38k16t-s2",   # 2027-01-02: with the transformers among the inputs
     "fwls38k8-s1",
 ]
 
@@ -657,6 +658,7 @@ aux_snap = [
 # Night blend lab of 2026-12-18 (user; preds_lab/nightbx): split_2's fwls5 / fwls3 / fwls4 recipes on split_1's base.
 fwlsblend_part5 = [
     "fwls5-s1",
+    "fwls5t-s1",       # 2027-01-02: with the transformers among the inputs
     "fwls3-s1",
     "fwls4-s1",
 ]
