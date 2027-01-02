@@ -1323,3 +1323,11 @@ env = "D=48 NHEAD=4 W=256 LAYERS=3 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.0
 jobtype = "s3model"
 runner = "tfm"
 env = "D=64 NFEAT=200 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=18 AVG_START=10 AVG_EMA=0.7 SEED=76 PAR_PHASES=1"
+
+# Transformer, record recipe with the CE head (2027-01-02, user): D=96, NFEAT=200, CE=1 CLIP_T=1, SEED=86, 16 epochs,
+# uniform averaging from 8: probe_4 0.86475, quiz 0.86824 alone (the best single transformer); s4 0.856042 ->
+# 0.855646. Outputs of lab-tfm-s4-rec-d96ce (run with SAVE_EPOCHS=1, output only).
+[jobs."s4-tfm-rec-d96ce"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=96 NFEAT=200 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=16 AVG_START=8 CE=1 CLIP_T=1 SEED=86 PAR_PHASES=1"

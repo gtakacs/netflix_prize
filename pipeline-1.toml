@@ -1898,3 +1898,17 @@ extra_args = ["--lambda", "50"]
 jobtype = "s3model"
 runner = "tfm"
 env = "D=64 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=18 AVG_START=10 SEED=66 PAR_PHASES=1"
+
+# Transformer, record recipe (2027-01-02, user): NFEAT=200, 16 epochs, uniform averaging from 8 (as split_3's
+# s3-tfm-rec-*), new seeds. s1-tfm-rec-d96: D=96, SEED=84 (probe 0.87726, quiz 0.86909); s1-tfm-rec-ce: D=64, CE=1
+# CLIP_T=1, SEED=85 (probe 0.87771, quiz 0.86981); both: s1 0.856242 -> 0.855700. Outputs of lab-tfm-s1-rec-*
+# (run with SAVE_EPOCHS=1, output only).
+[jobs."s1-tfm-rec-d96"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=96 NFEAT=200 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=16 AVG_START=8 SEED=84 PAR_PHASES=1"
+
+[jobs."s1-tfm-rec-ce"]
+jobtype = "s3model"
+runner = "tfm"
+env = "D=64 NFEAT=200 NHEAD=4 W=256 LAYERS=2 T_DECAY=0.9 REG_I=0.0035 REG_U=0.02 REG_E=0.005 EPOCHS=16 AVG_START=8 CE=1 CLIP_T=1 SEED=85 PAR_PHASES=1"

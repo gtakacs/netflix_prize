@@ -664,6 +664,9 @@ fwlsblend_part5 = [
 # Transformer (2026-12-27, user; pipeline-1.toml s1-tfm-d64, fit tfm): s1 0.857307 -> 0.856242.
 nn_part3 = [
     "s1-tfm-d64",
+    # 2027-01-02: the record recipe (D=96; D=64 CE)
+    "s1-tfm-rec-d96",
+    "s1-tfm-rec-ce",
 ]
 
 [meta]

@@ -91,10 +91,10 @@ cargo build --release --features blas --bin ridge
 row                    quiz (columns)   expected       delta
 1/tx                    0.864147 (68)   0.864147    -2.80e-7  OK
 ...
-1/*                    0.855967 (186)   0.855967    -2.16e-7  OK
-4/*                    0.855824 (146)   0.855824    +4.16e-7  OK
+1/*                    0.855392 (188)   0.855392    +4.23e-7  OK
+4/*                    0.855403 (147)   0.855403    +2.09e-8  OK
 3/*                    0.854945 (242)   0.854945    +1.99e-7  OK
-ensemble               0.853963 (574)   0.853963    +4.73e-7  OK
+ensemble               0.853817 (577)   0.853817    -9.74e-8  OK
 
 Reference check: PASS (27 rows within 1e-5)
 ```

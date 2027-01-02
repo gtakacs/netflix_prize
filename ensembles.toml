@@ -29,6 +29,7 @@
 # 2026-12-27: + the transformers of split_1 (s1-tfm-d64) and split_4 (s4-tfm-l3): -> 0.854326.
 # 2026-12-29: + split_3's CE-head transformer s3-tfm-ce and split_4's s4-tfm-c2: -> 0.854159.
 # 2026-12-31: + split_3's record transformers s3-tfm-rec-a / rec-b / rec-c, s3-tfm-hpo18 / hpo30 retired: -> 0.853963.
+# 2027-01-02: + the record-recipe transformers of split_1 (s1-tfm-rec-d96 / rec-ce) and split_4 (s4-tfm-rec-d96ce): -> 0.853817.
 [[ensemble]]
 name        = "cross1"
 default     = true
@@ -51,7 +52,7 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 [ensemble.expected]
 "1/tx" = { quiz = 0.864147 }
 "1/rbm" = { quiz = 0.868411 }
-"1/nn" = { quiz = 0.864259 }
+"1/nn" = { quiz = 0.861881 }
 "1/other" = { quiz = 0.872622 }
 "1/gbmblend" = { quiz = 0.860070 }
 "1/mlpblend" = { quiz = 0.858714 }
@@ -59,7 +60,7 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 "1/stackblend" = { quiz = 0.857409 }
 "4/tx" = { quiz = 0.864935 }
 "4/rbm" = { quiz = 0.871303 }
-"4/nn" = { quiz = 0.863423 }
+"4/nn" = { quiz = 0.861578 }
 "4/other" = { quiz = 0.877118 }
 "4/gbmblend" = { quiz = 0.859457 }
 "4/mlpblend" = { quiz = 0.858150 }
@@ -72,10 +73,10 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend"]
 "3/gbmblend" = { quiz = 0.860124 }
 "3/mlpblend" = { quiz = 0.858371 }
 "3/fwlsblend" = { quiz = 0.856576 }
-"1/*" = { quiz = 0.855967 }
-"4/*" = { quiz = 0.855824 }
+"1/*" = { quiz = 0.855392 }
+"4/*" = { quiz = 0.855403 }
 "3/*" = { quiz = 0.854945 }
-ensemble = { quiz = 0.853963 }
+ensemble = { quiz = 0.853817 }
 
 # Split_4 only, fitted on the probe_4 labels (2026-12-17): split_4's 136 base columns, its first-level blends
 # (split_1's recipe + split_2's fwls / latent recipes) and the 2 stacked blends.
@@ -92,13 +93,13 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend", "stac
 [ensemble.expected]
 tx = { probe = 0.863181, quiz = 0.864920 }
 rbm = { probe = 0.870009, quiz = 0.871391 }
-nn = { probe = 0.859985, quiz = 0.863186 }
+nn = { probe = 0.858127, quiz = 0.861494 }
 other = { probe = 0.874845, quiz = 0.877347 }
 gbmblend = { probe = 0.856840, quiz = 0.859464 }
 mlpblend = { probe = 0.855712, quiz = 0.858158 }
 fwlsblend = { probe = 0.854745, quiz = 0.857256 }
 stackblend = { probe = 0.854953, quiz = 0.857467 }
-ensemble = { probe = 0.853324, quiz = 0.856042 }
+ensemble = { probe = 0.852774, quiz = 0.855646 }
 
 # Split_4 base predictors only (no blend columns), fitted on probe_4.
 [[ensemble]]
@@ -114,9 +115,9 @@ groups = ["tx", "rbm", "nn", "other"]
 [ensemble.expected]
 tx = { probe = 0.863181, quiz = 0.864920 }
 rbm = { probe = 0.870009, quiz = 0.871391 }
-nn = { probe = 0.859985, quiz = 0.863186 }
+nn = { probe = 0.858127, quiz = 0.861494 }
 other = { probe = 0.874845, quiz = 0.877347 }
-ensemble = { probe = 0.855741, quiz = 0.858200 }
+ensemble = { probe = 0.854816, quiz = 0.857491 }
 
 # Split_3 only, fitted on the probe_3 labels: the cheap bench a new split_3 lab
 # column is measured on (ridge --ensemble s3 -m preds_lab/<column>). The probe
@@ -160,13 +161,13 @@ groups = ["tx", "rbm", "nn", "other", "gbmblend", "mlpblend", "fwlsblend", "stac
 [ensemble.expected]
 tx = { probe = 0.873689, quiz = 0.864336 }
 rbm = { probe = 0.877790, quiz = 0.868603 }
-nn = { probe = 0.873040, quiz = 0.864419 }
+nn = { probe = 0.870655, quiz = 0.862069 }
 other = { probe = 0.881932, quiz = 0.872802 }
 gbmblend = { probe = 0.868985, quiz = 0.860076 }
 mlpblend = { probe = 0.867514, quiz = 0.858820 }
 fwlsblend = { probe = 0.867175, quiz = 0.858027 }
 stackblend = { probe = 0.866518, quiz = 0.857413 }
-ensemble = { probe = 0.865103, quiz = 0.856242 }
+ensemble = { probe = 0.864539, quiz = 0.855700 }
 
 # Split_1 base predictors only (no blend columns), fitted on probe.
 [[ensemble]]
@@ -182,9 +183,9 @@ groups = ["tx", "rbm", "nn", "other"]
 [ensemble.expected]
 tx = { probe = 0.873689, quiz = 0.864336 }
 rbm = { probe = 0.877790, quiz = 0.868603 }
-nn = { probe = 0.873040, quiz = 0.864419 }
+nn = { probe = 0.870655, quiz = 0.862069 }
 other = { probe = 0.881932, quiz = 0.872802 }
-ensemble = { probe = 0.868061, quiz = 0.858879 }
+ensemble = { probe = 0.866962, quiz = 0.857850 }
 
 # Split_3 base predictors only (no blend columns), fitted on probe_3: what the base
 # predictors do on their own.
